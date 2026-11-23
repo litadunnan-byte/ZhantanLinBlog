@@ -1,0 +1,43 @@
+# 依赖、构建产物与本地环境
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+coverage/
+.npm-cache/
+.env
+.env.*
+!.env.example
+
+# 编辑器与系统
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+*.log
+
+# 内容只在本地维护：公开文章与私有笔记都不进 Git
+/content/
+
+# 图片、音频、视频不进 Git（内容配图放 media/，由后端提供访问）
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.webp
+*.avif
+*.bmp
+*.ico
+*.mp4
+*.webm
+*.mov
+*.m4v
+*.mp3
+*.wav
+*.m4a
+*.flac
+*.pdf
+
+# SVG 图标体积小且是文本，允许入库
+!*.svg

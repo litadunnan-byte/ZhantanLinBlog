@@ -1,0 +1,16 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: yubai-blog
+  jackson:
+    default-property-inclusion: non_null
+
+blog:
+  # 本地 Markdown 内容目录；默认相对 server/ 工作目录，可用环境变量覆盖
+  content-dir: ${BLOG_CONTENT_DIR:../content}
+
+logging:
+  level:
+    com.yubai.blog: INFO

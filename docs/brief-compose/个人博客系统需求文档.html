@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="docx-page-size" content="A4">
+  <title>个人博客系统需求文档</title>
+  <style>
+    body { margin: 36pt 42pt; color: #252923; background: #ffffff; }
+    h1 { margin: 0 0 10pt; font-family: SimHei, sans-serif; font-size: 20pt; font-weight: 600; color: #234737; }
+    h2 { margin: 22pt 0 9pt; padding-bottom: 4pt; border-bottom: 1px solid #c7cbbf; font-family: SimHei, sans-serif; font-size: 15pt; font-weight: 600; color: #315c4b; }
+    h3 { margin: 14pt 0 6pt; font-family: SimHei, sans-serif; font-size: 12.5pt; font-weight: 600; }
+    p { margin: 5pt 0 8pt; font-family: SimSun, serif; font-size: 12pt; line-height: 1.65; }
+    ul, ol { margin: 5pt 0 8pt 20pt; padding-left: 8pt; }
+    li { margin: 3pt 0; font-family: SimSun, serif; font-size: 12pt; line-height: 1.55; }
+    table { width: 100%; margin: 7pt 0 12pt; border-collapse: collapse; }
+    th { padding: 6pt 7pt; border: 1px solid #c7cbbf; background: #e2e9e1; font-family: SimHei, sans-serif; font-size: 10.5pt; text-align: left; }
+    td { padding: 6pt 7pt; border: 1px solid #dcdfd5; font-family: SimSun, serif; font-size: 10.5pt; line-height: 1.45; vertical-align: top; }
+    pre { margin: 7pt 0 10pt; padding: 9pt 11pt; background: #f3f4ef; border: 1px solid #dcdfd5; font-family: Consolas, monospace; font-size: 10pt; line-height: 1.45; white-space: pre-wrap; }
+    .meta { color: #70756c; font-family: SimSun, serif; font-size: 10.5pt; }
+    .note { color: #8b4f3c; font-family: SimSun, serif; font-size: 11pt; }
+  </style>
+</head>
+<body>
+  <h1>个人博客系统需求文档</h1>
+  <p class="meta">项目代号：余白｜版本：V1.0 需求评审稿｜日期：2026-11-24｜适用团队：产品、设计、前端、后端、测试</p>
+
+  <h2>1. 项目背景与目标</h2>
+  <p>建设一套以个人本地 Markdown 为内容源的博客系统，同时承载公开文章与私人笔记。系统应减少写作和发布之间的摩擦，保证内容长期可迁移，并通过明确的可见性规则避免私人内容泄露。</p>
+  <ul>
+    <li>作者保留原始文件所有权，可用任意编辑器持续写作。</li>
+    <li>公开端提供克制、清晰、适合长文阅读的浏览体验。</li>
+    <li>公开与私有共用内容模型，但索引、页面和资源访问严格隔离。</li>
+  </ul>
+
+  <h2>2. 用户角色与首期范围</h2>
+  <p><strong>作者：</strong>唯一管理员，负责导入、编辑、发布、管理附件及调整可见性。<strong>访客：</strong>无需注册，只能阅读公开内容。</p>
+  <p>首期包含首页、归档、文章详情、分类标签、搜索、私人工作台、目录监听和手动导入。暂不含多用户、读者注册、评论、点赞、订阅、推荐流及复杂数据看板，避免个人博客过度设计。</p>
+
+  <h2>3. 信息架构与内容模型</h2>
+  <p>公开端由“首页—归档—分类/标签—搜索—文章详情”组成；作者端由“登录—内容列表—导入—目录监听—可见性管理”组成。</p>
+  <table>
+    <tr><th>字段</th><th>规则</th></tr>
+    <tr><td>title / slug</td><td>标题与唯一路径；slug 冲突时提示，不得静默覆盖。</td></tr>
+    <tr><td>date / updated</td><td>发布日期与最近修改时间，用于排序和归档。</td></tr>
+    <tr><td>category / tags</td><td>单分类、多标签，用于聚合与检索。</td></tr>
+    <tr><td>visibility</td><td>public 或 private；缺失、空值或非法值一律按 private 处理。</td></tr>
+    <tr><td>excerpt / attachments</td><td>摘要及图片、附件相对路径，发布前检查资源有效性。</td></tr>
+  </table>
+  <pre>---
+title: 把写作还给本地
+date: 2026-11-18
+category: 数字花园
+tags: [Markdown, Local-first]
+visibility: private
+---</pre>
+
+  <h2>4. 核心功能需求</h2>
+  <table>
+    <tr><th>编号</th><th>需求</th><th>优先级</th></tr>
+    <tr><td>PUB-01</td><td>首页展示精选与最新公开文章；归档按年月排列并支持分类筛选。</td><td>P0</td></tr>
+    <tr><td>PUB-02</td><td>分类、标签和搜索仅检索公开内容；搜索覆盖标题、摘要、分类与标签。</td><td>P0</td></tr>
+    <tr><td>PUB-03</td><td>正文支持图片、附件、代码高亮与复制、数学公式、Mermaid 图、脚注、提示块及待办列表。</td><td>P0</td></tr>
+    <tr><td>AUTH-01</td><td>单管理员安全登录、退出和会话失效；未登录访问私有地址时进入登录页。</td><td>P0</td></tr>
+    <tr><td>WS-01</td><td>工作台展示全部内容、公开/私有状态、更新时间和来源路径，支持搜索筛选。</td><td>P0</td></tr>
+    <tr><td>WS-02</td><td>作者可切换可见性；操作需明确反馈，并同步更新公开页面与搜索索引。</td><td>P0</td></tr>
+    <tr><td>IMP-01</td><td>监听约定内容目录的新增、修改和删除，解析正文、Front Matter 与资源路径。</td><td>P0</td></tr>
+    <tr><td>IMP-02</td><td>手动选择或拖入 Markdown，预览元数据、附件和可见性，确认后导入并反馈结果。</td><td>P0</td></tr>
+  </table>
+
+  <h2>5. 核心流程与异常规则</h2>
+  <p><strong>目录发布：</strong>保存本地文件 → 监听变更 → 解析与校验 → 建立或更新索引 → 按 visibility 分发 → 展示处理结果。解析失败时记录错误并保留原文件，不得覆盖或意外公开。</p>
+  <p><strong>手动导入：</strong>选择/拖入文件 → 显示解析预览 → 作者确认标题、分类、附件和可见性 → 导入。重复 slug 须提供重命名、覆盖或跳过选择；覆盖前再次确认。图片和附件应保持相对路径可用。</p>
+
+  <h2>6. 权限、隐私与安全</h2>
+  <ul>
+    <li>私有内容的标题、摘要、正文、标签、附件地址均不得出现在首页、归档、搜索、RSS、站点地图及未授权接口中。</li>
+    <li>私有附件必须做访问控制，不能仅依靠隐藏页面链接；公开化后再进入公开资源索引。</li>
+    <li>正式登录需安全存储密码、使用安全会话并限制暴力尝试；前端隐藏不等于权限控制。</li>
+    <li>本地文件为内容源，导入、覆盖和删除操作需要日志与可恢复机制。</li>
+  </ul>
+
+  <h2>7. 体验与非功能要求</h2>
+  <p>视觉采用极简编辑风，支持浅色/深色切换并记忆偏好。手机端完整支持阅读、搜索、导入和工作台，表格采用重排。界面需支持键盘操作、清晰焦点和足够对比度。</p>
+  <p>公开页面图片按需加载，代码与公式不得阻塞正文。系统记录解析、资源和权限异常；正式环境需制定备份方案。</p>
+
+  <h2>8. 首期验收标准</h2>
+  <ol>
+    <li>新增公开 Markdown 后，首页、归档和搜索可见；修改与删除能正确同步。</li>
+    <li>私有及未声明 visibility 的内容，退出登录后在任何公开入口和接口均不可获取。</li>
+    <li>作者登录后可检索私有笔记并切换可见性，刷新后状态仍保持，公开索引随之更新。</li>
+    <li>手动导入可正确显示元数据与资源检查结果；非法格式、重复 slug、缺失图片均有明确提示。</li>
+    <li>代码、公式、流程图、脚注、提示块和附件在桌面、手机及两种主题下正常呈现。</li>
+  </ol>
+
+  <h2>9. 当前原型与正式开发边界</h2>
+  <p class="note"><strong>当前交付为高保真交互原型，不是可用生产系统。</strong>原型已演示公开页面、搜索筛选、主题切换、私人工作台和导入流程；登录、目录监听、持久化均为模拟，导入仅读取文件名并使用演示解析结果，刷新后恢复初始数据。</p>
+  <p>正式开发仍需实现文件系统监听、Markdown 解析、真实认证与授权、数据与资源存储、索引同步、错误恢复和部署备份。首期优先打通“本地写作—解析—权限分发—公开/私有阅读”闭环，读者互动功能另行评审。</p>
+  <p><strong>待确认：</strong>正式品牌与作者署名、部署环境及域名、索引存储方案、是否需要 Git 同步、附件容量上限。上述事项不阻塞原型评审，但须在开发排期前确定。</p>
+</body>
+</html>

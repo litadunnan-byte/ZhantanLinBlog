@@ -1,0 +1,7 @@
+package com.yubai.blog.content;
+
+/**
+ * 解析结果：元数据 + Markdown 正文。
+ */
+public record MarkdownDocument(Post post, String body) {
+}
