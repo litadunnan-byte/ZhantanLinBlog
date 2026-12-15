@@ -7,12 +7,10 @@ import SiteHeader from './components/SiteHeader.vue'
 import { formatChinese } from './lib/format'
 import type { LoadState, PublicPost } from './types'
 
-type Theme = 'light' | 'dark'
 
 const posts = ref<PublicPost[]>([])
 const state = ref<LoadState>('loading')
 const errorMessage = ref('')
-const theme = ref<Theme>((document.documentElement.dataset.theme as Theme) || 'light')
 
 let controller: AbortController | null = null
 
@@ -54,20 +52,6 @@ async function load(): Promise<void> {
   }
 }
 
-function applyTheme(next: Theme): void {
-  theme.value = next
-  document.documentElement.dataset.theme = next
-  try {
-    localStorage.setItem('yubai-theme', next)
-  } catch {
-    // 隐私模式下写入失败不影响使用
-  }
-}
-
-function toggleTheme(): void {
-  applyTheme(theme.value === 'light' ? 'dark' : 'light')
-}
-
 onMounted(load)
 onBeforeUnmount(() => controller?.abort())
 </script>
@@ -76,7 +60,7 @@ onBeforeUnmount(() => controller?.abort())
   <div id="top" class="page">
     <a class="skip-link" href="#latest">跳到正文</a>
 
-    <SiteHeader :theme="theme" @toggle-theme="toggleTheme" />
+    <SiteHeader :posts="posts" :state="state" />
 
     <main>
       <section class="hero shell">
@@ -84,7 +68,7 @@ onBeforeUnmount(() => controller?.abort())
           <p class="hero-kicker"><span aria-hidden="true"></span>AN INDEPENDENT DIGITAL GARDEN</p>
           <h1 class="hero-title">
             在喧嚣之外，<br />
-            保留一片思考的<span class="circled">余白<svg viewBox="0 0 180 70" aria-hidden="true"><path d="M11 41C5 14 60 3 108 7c52 4 74 22 60 43-16 23-101 19-136 3C5 41 4 27 34 15" /></svg></span>
+            留出思考的空间
           </h1>
           <p class="hero-lead">
             这里收集我的文章、笔记与尚未完成的思考。<br />
@@ -264,13 +248,13 @@ onBeforeUnmount(() => controller?.abort())
             <p class="about-quote">“花园不是完工的建筑，<br />而是一种持续照料的状态。”</p>
           </div>
           <div class="about-copy">
-            <p>余白是一个人的写作空间。文章和笔记先写在本地 Markdown 文件里，再由后端解析、建立索引，按可见性分发到公开页面。</p>
+            <p>米诺瓦尔的法师塔是一个人的写作空间。文章和笔记先写在本地 Markdown 文件里，再由后端解析、建立索引，按可见性分发到公开页面。</p>
             <p>不追逐更新频率，也不设计让人停不下来的信息流。只希望每一篇被留下的文字，都经得起过一段时间再读一遍。</p>
           </div>
         </div>
       </section>
     </main>
 
-    <SiteFooter :post-count="posts.length" />
+    <SiteFooter />
   </div>
 </template>
