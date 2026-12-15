@@ -13,6 +13,8 @@ public record PublicPost(
         LocalDate date,
         String category,
         List<String> tags,
+        String author,
+        String cover,
         boolean featured,
         int readingTime
 ) {

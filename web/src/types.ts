@@ -5,6 +5,8 @@ export interface PublicPost {
   date: string
   category: string
   tags: string[]
+  author?: string
+  cover?: string
   featured: boolean
   readingTime: number
 }

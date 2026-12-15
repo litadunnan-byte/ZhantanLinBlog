@@ -17,6 +17,7 @@ const header = ref<HTMLElement>()
 const dialog = ref<HTMLDialogElement>()
 const query = ref('')
 const archive = ref(false)
+const about = ref<HTMLDialogElement>()
 const results = computed(() => {
   const term = query.value.toLowerCase().trim()
   return props.posts.filter(post =>
@@ -86,25 +87,25 @@ onBeforeUnmount(() => {
         <a href="#top" aria-current="page">首页</a>
         <a href="#latest">文章</a>
         <button @click="openPosts(true)">归档</button>
-        <a href="#about">关于</a>
+        <button @click="about?.showModal()">关于</button>
       </nav>
       <button class="search" aria-label="搜索文章" @click="openPosts()">
         <Search /><span class="desktop">搜索</span>
       </button>
       <button class="desktop" :aria-label="'主题：' + mode.name" :aria-expanded="menu === 'theme'"
         @click="menu = menu === 'theme' ? null : 'theme'"><component :is="mode.icon" /></button>
-      <a class="desktop profile" href="#about" @click="menu = null"><CircleUserRound />站长</a>
+      <button class="desktop profile" @click="closeMenu(); about?.showModal()"><CircleUserRound />站长</button>
       <button class="mobile" aria-label="导航菜单" :aria-expanded="menu === 'mobile'"
         @click="menu = menu === 'mobile' ? null : 'mobile'">
         <X v-if="menu === 'mobile'" /><Menu v-else />
       </button>
       <div v-if="menu" class="panel">
         <nav v-if="menu === 'mobile'" aria-label="手机导航" @click="menu = null">
-          <a href="#about"><CircleUserRound />站长</a>
+          <button @click="about?.showModal()"><CircleUserRound />站长</button>
           <a href="#top">首页</a>
           <a href="#latest">文章</a>
           <button @click="openPosts(true)">归档</button>
-          <a href="#about">关于</a>
+          <button @click="about?.showModal()">关于</button>
         </nav>
         <button v-for="item in modes" :key="item.key" :aria-pressed="mode.key === item.key"
           @click="selectMode(item)"><component :is="item.icon" />{{ item.name }}</button>
@@ -126,6 +127,15 @@ onBeforeUnmount(() => {
         <summary>{{ post.date }}　{{ post.title }}</summary>
         <p>{{ post.excerpt }}</p>
       </details>
+    </section>
+  </dialog>
+  <dialog ref="about" aria-label="关于本站" @click.self="about?.close()">
+    <section>
+      <div class="heading">
+        <strong>米诺瓦尔的法师塔</strong>
+        <button aria-label="关闭" @click="about?.close()"><X /></button>
+      </div>
+      <p>这里收集我的文章、笔记与尚未完成的思考。</p>
     </section>
   </dialog>
 </template>

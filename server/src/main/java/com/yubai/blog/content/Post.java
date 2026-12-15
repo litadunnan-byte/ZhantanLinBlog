@@ -14,6 +14,8 @@ public record Post(
         String category,
         List<String> tags,
         Visibility visibility,
+        String author,
+        String cover,
         boolean featured,
         int readingTime,
         String source

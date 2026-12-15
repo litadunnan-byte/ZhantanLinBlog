@@ -1,29 +1,28 @@
 <script setup lang="ts">
-import { formatDot } from '../lib/format'
+import { ref, watch } from 'vue'
+import { Clock3 } from 'lucide-vue-next'
 import type { PublicPost } from '../types'
 
-defineProps<{
-  post: PublicPost
-  index: number
-}>()
+const props = defineProps<{ post: PublicPost, featured?: boolean }>()
+const failed = ref(false)
+watch(() => props.post.cover, () => { failed.value = false })
 </script>
 
 <template>
-  <article class="post-row">
-    <span class="post-number" aria-hidden="true">{{ String(index + 1).padStart(2, '0') }}</span>
-
-    <div class="post-main">
-      <div class="post-meta">
-        <span class="post-category">{{ post.category }}</span>
-        <span>{{ formatDot(post.date) }}</span>
+  <article :class="featured ? 'feature' : 'post-row'">
+    <div class="copy">
+      <div v-if="featured" class="pick">本期长文</div>
+      <h3>{{ post.title }}</h3>
+      <p v-if="post.excerpt">{{ post.excerpt }}</p>
+      <div class="meta">
+        <span v-if="post.author">{{ post.author }}</span>
+        <time :datetime="post.date">{{ post.date }}</time>
+        <span class="category">{{ post.category }}</span>
+        <span v-for="tag in post.tags" :key="tag">#{{ tag }}</span>
+        <span class="duration"><Clock3 :size="14" />{{ post.readingTime }} 分钟阅读</span>
       </div>
-      <h3 class="post-title">{{ post.title }}</h3>
-      <p class="post-excerpt">{{ post.excerpt }}</p>
-      <ul class="post-tags" aria-label="标签">
-        <li v-for="tag in post.tags" :key="tag">#{{ tag }}</li>
-      </ul>
     </div>
-
-    <span class="post-time">{{ post.readingTime }} 分钟</span>
+    <img v-if="post.cover && !failed" :src="'/covers/' + encodeURIComponent(post.cover)"
+      alt="" :loading="featured ? 'eager' : 'lazy'" @error="failed = true" />
   </article>
 </template>

@@ -113,6 +113,8 @@ public class ContentService {
                 post.date(),
                 post.category(),
                 post.tags(),
+                post.author(),
+                post.cover(),
                 post.featured(),
                 post.readingTime()
         );

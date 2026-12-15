@@ -73,6 +73,12 @@ public class MarkdownParser {
             category = "未分类";
         }
         List<String> tags = tags(meta.get("tags"));
+        String author = text(meta.get("author"));
+        String cover = text(meta.get("cover"));
+        // 公开封面只允许使用独立公开目录中的文件名。
+        if (!cover.matches("(?i)[a-z0-9_-]+[.](png|jpe?g|webp|avif)")) {
+            cover = null;
+        }
         boolean featured = bool(meta.get("featured"));
 
         String excerpt = text(meta.get("excerpt"));
@@ -88,6 +94,8 @@ public class MarkdownParser {
                 category,
                 tags,
                 Visibility.parse(meta.get("visibility")),
+                author.isBlank() ? null : author,
+                cover,
                 featured,
                 estimateReadingMinutes(body),
                 source

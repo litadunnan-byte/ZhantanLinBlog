@@ -92,4 +92,15 @@ class ContentServiceTest {
                 .isInstanceOf(ContentUnavailableException.class)
                 .hasMessageContaining("内容目录不存在");
     }
+
+    @Test
+    void exposesPublicBylineAndOnlyStandaloneCoverNames() throws IOException {
+        write("one.md", "---\ntitle: One\ndate: 2026-01-02\nvisibility: public\nauthor: Alice\ncover: one.webp\n---\n");
+        write("two.md", "---\ntitle: Two\ndate: 2026-01-01\nvisibility: public\ncover: ../private/image.png\n---\n");
+
+        List<PublicPost> posts = service().listPublicPosts();
+        assertThat(posts.get(0).author()).isEqualTo("Alice");
+        assertThat(posts.get(0).cover()).isEqualTo("one.webp");
+        assertThat(posts.get(1).cover()).isNull();
+    }
 }
