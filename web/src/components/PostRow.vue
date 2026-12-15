@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { Clock3 } from 'lucide-vue-next'
+import { categoryPath, postsUrl } from '../lib/catalog'
 import type { PublicPost } from '../types'
 
 const props = defineProps<{ post: PublicPost, featured?: boolean }>()
@@ -17,8 +18,8 @@ watch(() => props.post.cover, () => { failed.value = false })
       <div class="meta">
         <span v-if="post.author">{{ post.author }}</span>
         <time :datetime="post.date">{{ post.date }}</time>
-        <span class="category">{{ post.category }}</span>
-        <span v-for="tag in post.tags" :key="tag">#{{ tag }}</span>
+        <a class="category" :href="postsUrl(categoryPath(post.category))">{{ categoryPath(post.category) }}</a>
+        <a v-for="tag in post.tags" :key="tag" :href="postsUrl('', tag)">#{{ tag }}</a>
         <span class="duration"><Clock3 :size="14" />{{ post.readingTime }} 分钟阅读</span>
       </div>
     </div>

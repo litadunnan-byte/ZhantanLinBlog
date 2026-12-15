@@ -3,7 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { CircleUserRound, Menu, Monitor, Moon, Search, Sun, X } from 'lucide-vue-next'
 import type { LoadState, PublicPost } from '../types'
 
-const props = defineProps<{ posts: PublicPost[], state: LoadState }>()
+const props = defineProps<{ posts: PublicPost[], state: LoadState, listing: boolean }>()
 const modes = [
   { key: 'light', name: '浅色', icon: Sun },
   { key: 'dark', name: '深色', icon: Moon },
@@ -84,8 +84,8 @@ onBeforeUnmount(() => {
     <div class="bar shell">
       <a class="brand" href="#top" @click="menu = null">米诺瓦尔的法师塔</a>
       <nav class="desktop" aria-label="主导航" @click="menu = null">
-        <a href="#top" aria-current="page">首页</a>
-        <a href="#latest">文章</a>
+        <a href="#top" :aria-current="!listing ? 'page' : undefined">首页</a>
+        <a href="#/posts" :aria-current="listing ? 'page' : undefined">文章</a>
         <button @click="openPosts(true)">归档</button>
         <button @click="about?.showModal()">关于</button>
       </nav>
@@ -102,8 +102,8 @@ onBeforeUnmount(() => {
       <div v-if="menu" class="panel">
         <nav v-if="menu === 'mobile'" aria-label="手机导航" @click="menu = null">
           <button @click="about?.showModal()"><CircleUserRound />站长</button>
-          <a href="#top">首页</a>
-          <a href="#latest">文章</a>
+          <a href="#top" :aria-current="!listing ? 'page' : undefined">首页</a>
+          <a href="#/posts" :aria-current="listing ? 'page' : undefined">文章</a>
           <button @click="openPosts(true)">归档</button>
           <button @click="about?.showModal()">关于</button>
         </nav>
