@@ -9,7 +9,7 @@
 | 后端 | Spring Boot 3.3 + Java 17 + Maven |
 | 前端 | Vue 3 + TypeScript + Vite |
 | 内容 | 本地 Markdown + YAML Front Matter |
-| 索引 | 当前为文件扫描；后续接入 MySQL 8.4 |
+| 索引 | 文章仍按文件扫描，mysql 配置启用 MySQL 8.4 与 Flyway 迁移 |
 
 ## 目录
 
@@ -49,6 +49,21 @@ npm run build        # 产物在 web/dist
 cd ../server
 mvn package          # 产物在 server/target/blog-server-0.1.0.jar
 ```
+
+## MySQL 8.4 本地初始化
+
+在 `server/` 下操作。默认启动方式保持文件模式，不需要数据库。启用数据库后，现有文章仍来自 Markdown，不会自动导入笔记或生成管理员账号。
+
+1. 首次在 MySQL 客户端执行 [create-database.sql](server/create-database.sql)，创建专用空库 `minovale_blog`。若库已存在，先确认它属于本项目。日常启动无需再执行。
+2. 本机没有 `.env` 时复制 [配置模板](server/.env.example) 为 `server/.env`。填写本机账号和密码，使用 Spring properties 格式。该文件被 Git 忽略。也可以使用同名环境变量。
+3. 启用 mysql 配置启动，Flyway 自动应用 [版本迁移](server/src/main/resources/db/migration)。已执行的脚本保持不变，后续变更新增版本文件。
+
+```powershell
+# 工作目录 server/
+mvn spring-boot:run "-Dspring-boot.run.profiles=mysql"
+```
+
+验证数据库时执行 `mvn test "-Dblog.mysql.test=true"`。该命令会应用待执行的迁移，验证角色种子和中文、表情符号读写。验证用的标签写入自动回滚，迁移保留。普通 `mvn test` 跳过 MySQL 集成测试。
 
 ## 接口
 
