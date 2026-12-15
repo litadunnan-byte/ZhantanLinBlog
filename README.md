@@ -65,6 +65,18 @@ mvn spring-boot:run "-Dspring-boot.run.profiles=mysql"
 
 验证数据库时执行 `mvn test "-Dblog.mysql.test=true"`。该命令会应用待执行的迁移，验证角色种子和中文、表情符号读写。验证用的标签写入自动回滚，迁移保留。普通 `mvn test` 跳过 MySQL 集成测试。
 
+## 首次创建站长
+
+在 `server/` 工作目录确保 MySQL 已配置。仅首次初始化时，将 `.env.admin.example` 复制为 `.env.admin`，以 UTF-8 填写用户名、昵称和登录密码。每个值占一行，等号之后的字符直接作为值，不加引号。登录密码与数据库连接密码分开设置。
+
+```powershell
+mvn spring-boot:run "-Dspring-boot.run.profiles=mysql,init-admin" "-Dspring-boot.run.arguments=--spring.main.web-application-type=none"
+```
+
+该命令只在非 Web 模式执行。已有管理员时停止，不能用来重置密码。新建成功并核验账号后会清空本机 `.env.admin` 中的密码字段。普通服务启动不读取该文件。
+
+账号服务为首个站长分配 ADMIN，管理员可创建 AUTHOR 并指定是否送审。访客无需账号。P6.2 仅提供内部服务，登录页面与会话鉴权在后续阶段接入。
+
 ## 接口
 
 ```http
