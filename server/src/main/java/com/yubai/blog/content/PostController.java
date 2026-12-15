@@ -24,6 +24,12 @@ public class PostController {
         return PostListResponse.of(contentService.listPublicPosts());
     }
 
+    @GetMapping("/search/index")
+    public ResponseEntity<java.util.List<ContentService.SearchEntry>> searchIndex() {
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(contentService.searchIndex());
+    }
+
     @GetMapping("/{slug}")
     public ResponseEntity<ContentService.Detail> detail(@PathVariable String slug) {
         return ResponseEntity.of(contentService.detail(slug));

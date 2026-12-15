@@ -47,6 +47,19 @@ public class ContentService {
                 .toList();
     }
 
+    public record SearchEntry(String slug, String text) {}
+
+    public List<SearchEntry> searchIndex() {
+        return publicDocuments().stream()
+                .map(doc -> new SearchEntry(doc.post().slug(), doc.body()
+                        .replaceAll("(?s)<!--.*?-->", " ")
+                        .replaceAll("!\\[[^\\]]*]\\([^)]*\\)", " ")
+                        .replaceAll("\\[([^\\]]+)]\\([^)]*\\)", "$1")
+                        .replaceAll("<[^>\\n]+>", " ")
+                        .replaceAll("[`*_#>\\s]+", " ").strip()))
+                .toList();
+    }
+
     public record Detail(PublicPost post, String body, LocalDate updated) {}
 
     public Optional<Detail> detail(String slug) {

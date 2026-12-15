@@ -1,32 +1,29 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 'vue'
 import { CircleUserRound, Menu, Search, X } from 'lucide-vue-next'
 import { modes, mode, system, syncTheme, selectMode } from '../lib/theme'
-import { articleUrl } from '../lib/catalog'
+import { owner } from '../lib/profile'
 import type { LoadState, PublicPost } from '../types'
 
-const props = defineProps<{ posts: PublicPost[], state: LoadState, listing: boolean }>()
+defineProps<{ posts: PublicPost[], state: LoadState, route: string }>()
 const menu = ref<'theme' | 'mobile' | null>(null)
 const header = ref<HTMLElement>()
 const dialog = ref<HTMLDialogElement>()
-const query = ref('')
-const archive = ref(false)
-const about = ref<HTMLDialogElement>()
-const results = computed(() => {
-  const term = query.value.toLowerCase().trim()
-  return props.posts.filter(post =>
-    [post.title, post.category, post.excerpt, ...post.tags].some(s => s.toLowerCase().includes(term)))
-})
+const SearchPanel = defineAsyncComponent(() => import('./SearchPanel.vue'))
+const searching = ref(false)
+const links = [
+  { href: '#top', name: '首页' }, { href: '#/posts', name: '文章' },
+  { href: '#/archive', name: '归档' }, { href: '#/about', name: '关于' },
+]
 
 function closeMenu() {
   if (menu.value) header.value?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus()
   menu.value = null
 }
 
-function openPosts(byDate = false) {
+function openPosts() {
   closeMenu()
-  archive.value = byDate
-  query.value = ''
+  searching.value = true
   dialog.value?.showModal()
 }
 
@@ -61,60 +58,33 @@ onBeforeUnmount(() => {
     <div class="bar shell">
       <a class="brand" href="#top" @click="menu = null">米诺瓦尔的法师塔</a>
       <nav class="desktop" aria-label="主导航" @click="menu = null">
-        <a href="#top" :aria-current="!listing ? 'page' : undefined">首页</a>
-        <a href="#/posts" :aria-current="listing ? 'page' : undefined">文章</a>
-        <button @click="openPosts(true)">归档</button>
-        <button @click="about?.showModal()">关于</button>
+        <a v-for="link in links" :key="link.href" :href="link.href"
+          :aria-current="(route || '#top') === link.href ? 'page' : undefined">{{ link.name }}</a>
       </nav>
       <button class="search" aria-label="搜索文章" @click="openPosts()">
         <Search /><span class="desktop">搜索</span>
       </button>
       <button class="desktop" :aria-label="'主题：' + mode.name" :aria-expanded="menu === 'theme'"
         @click="menu = menu === 'theme' ? null : 'theme'"><component :is="mode.icon" /></button>
-      <button class="desktop profile" @click="closeMenu(); about?.showModal()"><CircleUserRound />站长</button>
+      <a class="desktop profile" href="#/about" @click="closeMenu()"><img v-if="owner.avatar" :src="owner.avatar" alt="" /><CircleUserRound v-else />{{ owner.name }}</a>
       <button class="mobile" aria-label="导航菜单" :aria-expanded="menu === 'mobile'"
         @click="menu = menu === 'mobile' ? null : 'mobile'">
         <X v-if="menu === 'mobile'" /><Menu v-else />
       </button>
       <div v-if="menu" class="panel">
         <nav v-if="menu === 'mobile'" aria-label="手机导航" @click="menu = null">
-          <button @click="about?.showModal()"><CircleUserRound />站长</button>
-          <a href="#top" :aria-current="!listing ? 'page' : undefined">首页</a>
-          <a href="#/posts" :aria-current="listing ? 'page' : undefined">文章</a>
-          <button @click="openPosts(true)">归档</button>
-          <button @click="about?.showModal()">关于</button>
+          <a href="#/about"><img v-if="owner.avatar" :src="owner.avatar" alt="" /><CircleUserRound v-else />{{ owner.name }}</a>
+          <a v-for="link in links" :key="link.href" :href="link.href"
+          :aria-current="(route || '#top') === link.href ? 'page' : undefined">{{ link.name }}</a>
         </nav>
         <button v-for="item in modes" :key="item.key" :aria-pressed="mode.key === item.key"
           @click="selectMode(item); closeMenu()"><component :is="item.icon" />{{ item.name }}</button>
       </div>
     </div>
   </header>
-  <dialog ref="dialog" aria-labelledby="posts-title" @click.self="dialog?.close()">
-    <section>
-      <div class="heading">
-        <strong id="posts-title">{{ archive ? '文章归档' : '搜索公开文章' }}</strong>
-        <button aria-label="关闭" @click="dialog?.close()"><X /></button>
-      </div>
-      <input v-if="!archive" v-model="query" autofocus type="search" aria-label="搜索关键词"
-        placeholder="搜索标题、摘要、分类或标签" />
-      <p v-if="state === 'loading'">正在读取文章…</p>
-      <p v-else-if="state === 'error'">文章列表暂不可用，请关闭后重试。</p>
-      <p v-else-if="!results.length">没有找到文章</p>
-      <details v-for="post in results" :key="post.slug">
-        <summary>{{ post.date }}　{{ post.title }}</summary>
-        <p>{{ post.excerpt }}</p>
-        <a :href="articleUrl(post.slug)" @click="dialog?.close()">阅读全文 →</a>
-      </details>
-    </section>
-  </dialog>
-  <dialog ref="about" aria-label="关于本站" @click.self="about?.close()">
-    <section>
-      <div class="heading">
-        <strong>米诺瓦尔的法师塔</strong>
-        <button aria-label="关闭" @click="about?.close()"><X /></button>
-      </div>
-      <p>这里收集我的文章、笔记与尚未完成的思考。</p>
-    </section>
+  <dialog ref="dialog" aria-label="搜索公开文章" @click.self="dialog?.close()" @close="searching = false">
+    <SearchPanel v-if="searching && state === 'ready'" quick :posts="posts" @close="dialog?.close()" />
+    <p v-else>{{ state === 'error' ? '文章列表暂不可用' : '正在加载…' }} <button @click="dialog?.close()">关闭</button></p>
   </dialog>
 </template>
 
@@ -126,7 +96,7 @@ header {
   background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
-.bar, nav, a, button, .heading {
+.bar, nav, a, button {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -158,6 +128,7 @@ button:hover, a:not(.brand):hover, .search { background: var(--surface); }
 .brand { padding: 0; }
 svg { width: 18px; height: 18px; }
 .search { margin-left: auto; padding-inline: 14px; color: var(--muted); }
+header img { width: 24px; height: 24px; border-radius: 50%; }
 .profile svg { width: 24px; height: 24px; }
 .mobile { display: none; }
 .panel, dialog {
@@ -178,23 +149,8 @@ svg { width: 18px; height: 18px; }
 }
 .panel nav { display: block; border-bottom: 1px solid var(--line); }
 .panel button { width: 100%; }
-dialog { width: min(540px, 92vw); max-height: 75dvh; padding: 0; }
+dialog { width: min(640px, 92vw); max-height: 75dvh; padding: 0; }
 dialog::backdrop { background: #0005; }
-section { padding: 20px; overflow-wrap: anywhere; }
-.heading { justify-content: space-between; margin-bottom: 12px; }
-input {
-  width: 100%;
-  padding: 10px;
-  margin-bottom: 12px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: inherit;
-  font: inherit;
-}
-details { border-top: 1px solid var(--line); padding-block: 12px; }
-summary { cursor: pointer; }
-p { color: var(--muted); }
 @media (max-width: 800px) {
   .bar { min-height: 56px; gap: 0; width: calc(100% - 32px); }
   .desktop { display: none; }

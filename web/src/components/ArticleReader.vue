@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUp, ChevronRight, Link2, List, PanelLeft, PanelRight, Settings2, X } from 'lucide-vue-next'
-import { articleUrl, buildTree, categoryPath, postsUrl } from '../lib/catalog'
+import { isListUrl, articleUrl, buildTree, categoryPath, postsUrl } from '../lib/catalog'
 import { mode, modes, selectMode } from '../lib/theme'
 import { drawDiagrams, renderMarkdown } from '../lib/markdown'
+import { authorUrl } from '../lib/profile'
 import type { PublicPost } from '../types'
 import CategoryTree from './CategoryTree.vue'
 import ImageViewer from './ImageViewer.vue'
@@ -14,7 +15,13 @@ const index = computed(() => props.posts.findIndex(p => p.slug === props.slug))
 const tree = computed(() => buildTree(props.posts))
 const back = computed(() => {
   const from = props.params.get('from')
-  return from?.startsWith('#/posts?') ? from : postsUrl()
+  return from && isListUrl(from) ? from : postsUrl()
+})
+const backLabel = computed(() => {
+  if (back.value.startsWith('#/search')) return '搜索结果'
+  if (back.value.startsWith('#/archive')) return '文章归档'
+  if (back.value.startsWith('#/about')) return '作者主页'
+  return '文章列表'
 })
 const detail = ref<{ post: PublicPost, updated: string, body: string }>()
 const post = computed(() => detail.value?.post)
@@ -201,7 +208,7 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <div v-if="error" class="status" role="alert">{{ error }}
-    <button @click="load">重试</button><a :href="back">返回文章列表</a>
+    <button @click="load">重试</button><a :href="back">返回{{ backLabel }}</a>
   </div>
   <div v-else-if="!post" class="status">正在加载正文…</div>
   <div v-else class="reader" :style="{ '--rail': width + 'px', '--measure': prefs.width + 'px' }">
@@ -217,14 +224,14 @@ onBeforeUnmount(() => {
     </aside>
     <article class="reading-body" @click="handleContent" @keydown.enter="handleContent">
       <div class="actions">
-        <a :href="back">← 文章列表</a>
+        <a :href="back">← {{ backLabel }}</a>
         <button @click="copy(currentUrl())"><Link2 />复制链接</button>
       </div>
       <img v-if="post.cover && !coverFailed" class="banner" :src="'/covers/' + post.cover"
         :alt="post.title" tabindex="0" @error="coverFailed = true" />
       <h1>{{ post.title }}</h1>
       <div class="meta">
-        <span v-if="post.author">{{ post.author }}</span>
+        <a v-if="post.author" :href="authorUrl(post.author)">{{ post.author }}</a>
         <time>{{ post.date }}</time>
         <a class="category" :href="postsUrl(categoryPath(post.category))">{{ post.category }}</a>
         <span>{{ post.readingTime }} 分钟阅读</span>
@@ -247,7 +254,7 @@ onBeforeUnmount(() => {
         <a v-if="index > 0" :href="articleUrl(posts[index-1].slug, '', back)">上一篇 · {{ posts[index-1].title }}</a>
         <a v-if="index >= 0 && posts[index+1]" :href="articleUrl(posts[index+1].slug, '', back)">下一篇 · {{ posts[index+1].title }}</a>
       </nav>
-      <a :href="back">返回文章列表</a>
+      <a :href="back">返回{{ backLabel }}</a>
     </article>
     <button v-if="mobile" class="scrim" aria-label="关闭面板" @click="mobile = false"></button>
     <aside class="outline" :class="{ mobile, closed: !right }">

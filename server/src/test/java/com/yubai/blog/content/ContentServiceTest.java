@@ -111,6 +111,10 @@ class ContentServiceTest {
                 + "visible [[Secret]] ![[draft]] [Secret](private/draft.md) [[Public]]");
         assertThat(service().detail("draft")).isEmpty();
         assertThat(service().detail("missing")).isEmpty();
+        assertThat(service().searchIndex()).singleElement().satisfies(entry -> {
+            assertThat(entry.slug()).isEqualTo("pub");
+            assertThat(entry.text()).contains("visible").doesNotContain("Secret", "draft", "hidden");
+        });
         var result = service().detail("pub").orElseThrow();
         assertThat(result.body()).contains("visible", "[[pub]]").doesNotContain("Secret", "draft", "hidden");
         assertThat(result.updated().toString()).isEqualTo("2026-12-01");

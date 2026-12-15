@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { Clock3 } from 'lucide-vue-next'
 import { articleUrl, categoryPath, postsUrl } from '../lib/catalog'
+import { authorUrl } from '../lib/profile'
 import type { PublicPost } from '../types'
 
 const props = defineProps<{ post: PublicPost, featured?: boolean, from?: string }>()
@@ -16,7 +17,7 @@ watch(() => props.post.cover, () => { failed.value = false })
       <h3><a :href="articleUrl(post.slug, '', from)">{{ post.title }}</a></h3>
       <p v-if="post.excerpt">{{ post.excerpt }}</p>
       <div class="meta">
-        <span v-if="post.author">{{ post.author }}</span>
+        <a v-if="post.author" :href="authorUrl(post.author)">{{ post.author }}</a>
         <time :datetime="post.date">{{ post.date }}</time>
         <a class="category" :href="postsUrl(categoryPath(post.category))">{{ categoryPath(post.category) }}</a>
         <a v-for="tag in post.tags" :key="tag" :href="postsUrl('', tag)">#{{ tag }}</a>
