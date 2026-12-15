@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { defineAsyncComponent, computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { fetchPublicPosts } from './api/posts'
 import ArticleList from './components/ArticleList.vue'
 import PostRow from './components/PostRow.vue'
@@ -9,6 +9,7 @@ import { ArrowRight } from 'lucide-vue-next'
 import type { LoadState, PublicPost } from './types'
 
 
+const ArticleReader = defineAsyncComponent(() => import('./components/ArticleReader.vue'))
 const content = ref<HTMLElement>()
 const posts = ref<PublicPost[]>([])
 const state = ref<LoadState>('loading')
@@ -21,6 +22,7 @@ const limit = Number.isSafeInteger(configuredLimit) && configuredLimit > 0 ? con
 const hash = ref(location.hash)
 const listing = computed(() => hash.value.split('?')[0] === '#/posts')
 const params = computed(() => new URLSearchParams(hash.value.slice('#/posts?'.length)))
+const article = computed(() => listing.value ? params.value.get('article') : null)
 const featured = computed(() => posts.value.find(post => post.featured))
 const recent = computed(() => posts.value.filter(post => post !== featured.value).slice(0, limit))
 
@@ -58,13 +60,14 @@ onBeforeUnmount(() => controller?.abort())
 <template>
   <a class="skip-link" href="#latest" @click.prevent="content?.focus()">跳到正文</a>
   <SiteHeader :posts="posts" :state="state" :listing="listing" />
-  <main class="shell" id="latest" ref="content" tabindex="-1" :class="{ wide: listing }">
+  <main class="shell" id="latest" ref="content" tabindex="-1" :class="{ wide: listing, reading: article }">
     <div v-if="state === 'loading'" class="status" role="status">正在加载文章…</div>
     <div v-else-if="state === 'error'" class="status" role="alert">
       <h1>暂时无法加载文章</h1>
       <p>{{ errorMessage }}</p>
       <button type="button" @click="load">重新加载</button>
     </div>
+    <ArticleReader v-else-if="article" :key="article" :slug="article" :posts="posts" :params="params" />
     <div v-else-if="!posts.length" class="status">暂无公开文章</div>
     <ArticleList v-else-if="listing" :posts="posts" :params="params" />
     <template v-else>

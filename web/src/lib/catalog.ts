@@ -38,3 +38,10 @@ export function buildTree(posts: PublicPost[]) {
   }
   return root
 }
+
+export function articleUrl(slug: string, section = '', from = '') {
+  const params = new URLSearchParams({ article: slug })
+  if (section) params.set('section', section)
+  if (from.startsWith('#/posts?') && !from.includes('article=')) params.set('from', from)
+  return '#/posts?' + params
+}

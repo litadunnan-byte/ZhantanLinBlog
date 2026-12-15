@@ -58,7 +58,7 @@ function closeOnLink(event: MouseEvent) {
       </div>
       <a v-if="tag || !matches.length" class="reset" :href="postsUrl()">返回全部文章</a>
       <p v-if="!matches.length" class="status">没有匹配的公开文章</p>
-      <PostRow v-for="post in visible" :key="post.slug" :post="post" />
+      <PostRow v-for="post in visible" :key="post.slug" :post="post" :from="pageUrl(page)" />
       <nav v-if="last > 1" aria-label="文章分页">
         <a v-if="page > 1" :href="pageUrl(page - 1)" aria-label="上一页"><ChevronLeft :size="17" /></a>
         <a v-for="n in pages" :key="n" :href="pageUrl(n)" :aria-current="page === n ? 'page' : undefined">{{ n }}</a>

@@ -83,7 +83,7 @@ public class MarkdownParser {
 
         String excerpt = text(meta.get("excerpt"));
         if (excerpt.isBlank()) {
-            excerpt = extractExcerpt(body);
+            excerpt = extractExcerpt(PublicReferences.clean(body, Map.of()));
         }
 
         Post post = new Post(
@@ -100,7 +100,7 @@ public class MarkdownParser {
                 estimateReadingMinutes(body),
                 source
         );
-        return new MarkdownDocument(post, body);
+        return new MarkdownDocument(post, body, date(meta.get("updated"), date, source));
     }
 
     private Map<String, Object> parseYaml(String yamlText, String source) {

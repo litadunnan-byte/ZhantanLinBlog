@@ -1,17 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
-import { CircleUserRound, Menu, Monitor, Moon, Search, Sun, X } from 'lucide-vue-next'
+import { CircleUserRound, Menu, Search, X } from 'lucide-vue-next'
+import { modes, mode, system, syncTheme, selectMode } from '../lib/theme'
+import { articleUrl } from '../lib/catalog'
 import type { LoadState, PublicPost } from '../types'
 
 const props = defineProps<{ posts: PublicPost[], state: LoadState, listing: boolean }>()
-const modes = [
-  { key: 'light', name: '浅色', icon: Sun },
-  { key: 'dark', name: '深色', icon: Moon },
-  { key: 'system', name: '跟随系统', icon: Monitor },
-] as const
-const root = document.documentElement
-const system = matchMedia('(prefers-color-scheme: dark)')
-const mode = ref(modes.find(item => item.key === root.dataset.mode) ?? modes[2])
 const menu = ref<'theme' | 'mobile' | null>(null)
 const header = ref<HTMLElement>()
 const dialog = ref<HTMLDialogElement>()
@@ -23,23 +17,6 @@ const results = computed(() => {
   return props.posts.filter(post =>
     [post.title, post.category, post.excerpt, ...post.tags].some(s => s.toLowerCase().includes(term)))
 })
-
-function syncTheme() {
-  const key = mode.value.key
-  root.dataset.mode = key
-  root.dataset.theme = key === 'system' ? (system.matches ? 'dark' : 'light') : key
-}
-
-function selectMode(item: typeof modes[number]) {
-  mode.value = item
-  syncTheme()
-  try {
-    localStorage.setItem('minovale-theme', item.key)
-  } catch {
-    // 无存储权限时仅当前页面生效
-  }
-  closeMenu()
-}
 
 function closeMenu() {
   if (menu.value) header.value?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus()
@@ -108,7 +85,7 @@ onBeforeUnmount(() => {
           <button @click="about?.showModal()">关于</button>
         </nav>
         <button v-for="item in modes" :key="item.key" :aria-pressed="mode.key === item.key"
-          @click="selectMode(item)"><component :is="item.icon" />{{ item.name }}</button>
+          @click="selectMode(item); closeMenu()"><component :is="item.icon" />{{ item.name }}</button>
       </div>
     </div>
   </header>
@@ -126,6 +103,7 @@ onBeforeUnmount(() => {
       <details v-for="post in results" :key="post.slug">
         <summary>{{ post.date }}　{{ post.title }}</summary>
         <p>{{ post.excerpt }}</p>
+        <a :href="articleUrl(post.slug)" @click="dialog?.close()">阅读全文 →</a>
       </details>
     </section>
   </dialog>

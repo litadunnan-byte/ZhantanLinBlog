@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -40,17 +41,37 @@ public class ContentService {
      * 公开文章列表，按日期倒序。私有内容在服务端过滤，绝不进入响应。
      */
     public List<PublicPost> listPublicPosts() {
-        return loadPosts().stream()
-                .filter(post -> post.visibility() == Visibility.PUBLIC)
+        return publicDocuments().stream().map(MarkdownDocument::post)
                 .sorted(Comparator.comparing(Post::date).reversed().thenComparing(Post::title))
                 .map(ContentService::toPublic)
                 .toList();
     }
 
+    public record Detail(PublicPost post, String body, LocalDate updated) {}
+
+    public Optional<Detail> detail(String slug) {
+        return publicDocuments().stream()
+                .filter(doc -> doc.post().slug().equals(slug))
+                .map(doc -> new Detail(toPublic(doc.post()), doc.body(), doc.updated()))
+                .findFirst();
+    }
+
+    private List<MarkdownDocument> publicDocuments() {
+        var documents = loadDocuments().stream()
+                .filter(doc -> doc.post().visibility() == Visibility.PUBLIC)
+                .toList();
+        var references = new LinkedHashMap<String, String>();
+        for (var doc : documents) {
+            references.put(doc.post().title(), doc.post().slug());
+            references.put(doc.post().slug(), doc.post().slug());
+        }
+        return documents.stream().map(doc -> PublicReferences.clean(doc, references)).toList();
+    }
+
     /**
      * 读取全部内容（含私有），按 slug 去重。解析失败的文件只记录日志并跳过，不影响其他文章。
      */
-    public List<Post> loadPosts() {
+    private List<MarkdownDocument> loadDocuments() {
         Path root = properties.resolvedContentDir();
         if (!Files.isDirectory(root)) {
             throw new ContentUnavailableException("内容目录不存在：" + root);
@@ -68,7 +89,7 @@ public class ContentService {
             throw new ContentUnavailableException("读取内容目录失败：" + root, e);
         }
 
-        Map<String, Post> bySlug = new LinkedHashMap<>();
+        Map<String, MarkdownDocument> bySlug = new LinkedHashMap<>();
         for (Path file : files) {
             String relative = root.relativize(file).toString().replace('\\', '/');
             try {
@@ -77,12 +98,13 @@ public class ContentService {
                         Files.getLastModifiedTime(file).toInstant(), ZoneId.systemDefault());
                 MarkdownDocument document = parser.parse(raw, file.getFileName().toString(), modified, relative);
                 Post post = document.post();
-                Post previous = bySlug.get(post.slug());
+                MarkdownDocument existing = bySlug.get(post.slug());
+                Post previous = existing == null ? null : existing.post();
                 if (previous == null) {
-                    bySlug.put(post.slug(), post);
+                    bySlug.put(post.slug(), document);
                 } else if (previous.visibility() == Visibility.PRIVATE && post.visibility() == Visibility.PUBLIC) {
                     // 同名时公开版本优先，避免私有草稿把公开文章挤出索引
-                    bySlug.put(post.slug(), post);
+                    bySlug.put(post.slug(), document);
                     log.warn("slug 重复，已用公开版本替换私有版本：{}", relative);
                 } else {
                     log.warn("slug 重复，已忽略 {}（保留 {}）", relative, previous.source());

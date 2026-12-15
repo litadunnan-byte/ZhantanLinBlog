@@ -1,5 +1,7 @@
 package com.yubai.blog.content;
 
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -20,5 +22,10 @@ public class PostController {
     @GetMapping
     public PostListResponse list() {
         return PostListResponse.of(contentService.listPublicPosts());
+    }
+
+    @GetMapping("/{slug}")
+    public ResponseEntity<ContentService.Detail> detail(@PathVariable String slug) {
+        return ResponseEntity.of(contentService.detail(slug));
     }
 }

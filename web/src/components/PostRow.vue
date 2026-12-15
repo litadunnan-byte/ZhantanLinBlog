@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { Clock3 } from 'lucide-vue-next'
-import { categoryPath, postsUrl } from '../lib/catalog'
+import { articleUrl, categoryPath, postsUrl } from '../lib/catalog'
 import type { PublicPost } from '../types'
 
-const props = defineProps<{ post: PublicPost, featured?: boolean }>()
+const props = defineProps<{ post: PublicPost, featured?: boolean, from?: string }>()
 const failed = ref(false)
 watch(() => props.post.cover, () => { failed.value = false })
 </script>
@@ -13,7 +13,7 @@ watch(() => props.post.cover, () => { failed.value = false })
   <article :class="featured ? 'feature' : 'post-row'">
     <div class="copy">
       <div v-if="featured" class="pick">本期长文</div>
-      <h3>{{ post.title }}</h3>
+      <h3><a :href="articleUrl(post.slug, '', from)">{{ post.title }}</a></h3>
       <p v-if="post.excerpt">{{ post.excerpt }}</p>
       <div class="meta">
         <span v-if="post.author">{{ post.author }}</span>
@@ -23,7 +23,9 @@ watch(() => props.post.cover, () => { failed.value = false })
         <span class="duration"><Clock3 :size="14" />{{ post.readingTime }} 分钟阅读</span>
       </div>
     </div>
-    <img v-if="post.cover && !failed" :src="'/covers/' + encodeURIComponent(post.cover)"
+    <a v-if="post.cover && !failed" class="cover-link" :href="articleUrl(post.slug, '', from)" :aria-label="post.title">
+      <img :src="'/covers/' + encodeURIComponent(post.cover)"
       alt="" :loading="featured ? 'eager' : 'lazy'" @error="failed = true" />
+    </a>
   </article>
 </template>

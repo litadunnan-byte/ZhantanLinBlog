@@ -147,9 +147,11 @@ h3 { font-size: 20px; font-weight: 600; }
 .meta, .duration, main button, .section-heading a { display: flex; align-items: center; gap: 6px; }
 .meta { flex-wrap: wrap; gap: 5px 16px; color: var(--muted); font-size: 13px; }
 .category { color: var(--accent-hover); font-weight: 500; }
-article img { object-fit: cover; border-radius: 6px; flex: none; }
-.feature img { width: 39%; aspect-ratio: 16/10; }
-.post-row img { width: 19%; aspect-ratio: 16/10; }
+h3 a:hover { color: var(--accent); }
+.cover-link { flex: none; }
+.cover-link img { width: 100%; height: 100%; object-fit: cover; border-radius: 6px; flex: none; }
+.feature .cover-link { width: 39%; aspect-ratio: 16/10; }
+.post-row .cover-link { width: 19%; aspect-ratio: 16/10; }
 .section-heading { padding-bottom: 16px; }
 main button, .section-heading a {
   padding: 6px 0;
@@ -167,12 +169,12 @@ main button, .section-heading a {
   .shell { width: calc(100% - 32px); }
   main { padding-block: 22px 36px; }
   .feature { flex-direction: column-reverse; align-items: stretch; padding: 18px; gap: 18px; }
-  .feature img { width: 100%; aspect-ratio: 16/9; }
+  .feature .cover-link { width: 100%; aspect-ratio: 16/9; }
   .feature h3 { font-size: 22px; }
   .feature p { font-size: 15px; margin: 10px 0 16px; }
   .feature + section { margin-top: 28px; }
   .post-row { gap: 12px; padding: 22px 0; align-items: flex-start; }
-  .post-row img { width: 26%; aspect-ratio: 1; }
+  .post-row .cover-link { width: 26%; aspect-ratio: 1; }
   .post-row p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .meta { font-size: 12px; column-gap: 10px; }
   h2 { font-size: 20px; }

@@ -103,4 +103,17 @@ class ContentServiceTest {
         assertThat(posts.get(0).cover()).isEqualTo("one.webp");
         assertThat(posts.get(1).cover()).isNull();
     }
+
+    @Test
+    void returnsOnlyPublicBodyAndRemovesPrivateReferences() throws IOException {
+        write("draft.md", "---\ntitle: Secret\nslug: draft\n---\nhidden");
+        write("public.md", "---\ntitle: Public\nslug: pub\nvisibility: public\nupdated: 2026-12-01\n---\n"
+                + "visible [[Secret]] ![[draft]] [Secret](private/draft.md) [[Public]]");
+        assertThat(service().detail("draft")).isEmpty();
+        assertThat(service().detail("missing")).isEmpty();
+        var result = service().detail("pub").orElseThrow();
+        assertThat(result.body()).contains("visible", "[[pub]]").doesNotContain("Secret", "draft", "hidden");
+        assertThat(result.updated().toString()).isEqualTo("2026-12-01");
+        assertThat(service().listPublicPosts().get(0).excerpt()).doesNotContain("Secret", "draft");
+    }
 }
