@@ -14,6 +14,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.Duration;
 
+import static com.yubai.blog.account.AccountService.Role.*;
+
 @RestController
 @Profile("mysql")
 @RequestMapping("/api/auth")
@@ -22,26 +24,35 @@ public class LoginController {
     private static final Duration REMEMBER = Duration.ofDays(7);
     private final AccountService accounts;
     private final String cookieName;
+    private final SecondFactor factor;
 
-    public LoginController(AccountService accounts, @Value("${server.servlet.session.cookie.name}") String cookieName) {
+    public LoginController(AccountService accounts, SecondFactor factor, @Value("${server.servlet.session.cookie.name}") String cookieName) {
         this.accounts = accounts;
+        this.factor = factor;
         this.cookieName = cookieName;
     }
 
-    record Login(String username, String password, boolean remember) {
+    record Login(String username, String password, boolean remember, String code) {
         @Override public String toString() { return "Login[redacted]"; }
     }
 
-    record Identity(String nickname, AccountService.Role role) {}
+    record Identity(String nickname, AccountService.Role role, boolean reviewRequired) {}
 
+    @Access(anonymous = true)
     @PostMapping(value = "/login", consumes = MediaType.APPLICATION_JSON_VALUE, headers = "X-Blog-Request=1")
     public ResponseEntity<Identity> login(@RequestBody Login input, HttpServletRequest request,
                                           HttpServletResponse response) {
         var account = accounts.verify(input.username(), input.password());
         if (account.isEmpty()) return unauthorized();
+        var result = factor.verify(account.get().id(), input.code(), java.time.Instant.now().getEpochSecond());
+        if (result != SecondFactor.Result.OK) {
+            return ResponseEntity.status(401).cacheControl(CacheControl.noStore())
+                    .header("X-Blog-Factor", result.name()).build();
+        }
         invalidate(request);
         HttpSession session = request.getSession(true);
         session.setAttribute(ACCOUNT_ID, account.get().id());
+        session.setAttribute("version", account.get().sessionVersion());
         if (input.remember()) {
             session.setMaxInactiveInterval(Math.toIntExact(REMEMBER.toSeconds()));
             setCookie(request, response, session.getId(), REMEMBER);
@@ -49,18 +60,13 @@ public class LoginController {
         return identity(account.get());
     }
 
+    @Access(roles = {ADMIN, AUTHOR})
     @GetMapping("/me")
-    public ResponseEntity<Identity> me(HttpServletRequest request) {
-        HttpSession session = request.getSession(false);
-        if (session == null || !(session.getAttribute(ACCOUNT_ID) instanceof Long id)) return unauthorized();
-        var account = accounts.activeAccount(id);
-        if (account.isEmpty()) {
-            session.invalidate();
-            return unauthorized();
-        }
-        return identity(account.get());
+    public ResponseEntity<Identity> me(@RequestAttribute("currentAccount") AccountService.Account account) {
+        return identity(account);
     }
 
+    @Access(anonymous = true)
     @PostMapping(value = "/logout", headers = "X-Blog-Request=1")
     public ResponseEntity<Void> logout(HttpServletRequest request, HttpServletResponse response) {
         invalidate(request);
@@ -81,7 +87,7 @@ public class LoginController {
 
     private static ResponseEntity<Identity> identity(AccountService.Account account) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new Identity(account.nickname(), account.role()));
+                .body(new Identity(account.nickname(), account.role(), account.reviewRequired()));
     }
 
     private static ResponseEntity<Identity> unauthorized() {

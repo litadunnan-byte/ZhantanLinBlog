@@ -66,6 +66,32 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void permissionsFollowAccountChanges(@Autowired MockMvc mvc) throws Exception {
+        long operator = admin();
+        var author = accounts.createAuthor(operator, login, "Author", password, true);
+        mvc.perform(get("/api/admin/accounts")).andExpect(status().isUnauthorized());
+        var adminSession = new MockHttpSession();
+        adminSession.setAttribute("accountId", operator);
+        adminSession.setAttribute("version", accounts.activeAccount(operator).orElseThrow().sessionVersion());
+        mvc.perform(get("/api/admin/accounts").session(adminSession))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$[0].id").exists()).andExpect(jsonPath("$[0].username").doesNotExist());
+        var result = mvc.perform(post("/api/auth/login").header("X-Blog-Request", "1")
+                        .contentType("application/json").content("""
+                        {"username":"%s","password":"%s"}
+                        """.formatted(login, password)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reviewRequired").value(true)).andReturn();
+        var session = (MockHttpSession) result.getRequest().getSession(false);
+        mvc.perform(get("/api/admin/accounts").session(session)).andExpect(status().isForbidden());
+        accounts.configureAuthor(operator, author.id(), true, false);
+        mvc.perform(get("/api/auth/me").session(session)).andExpect(jsonPath("$.reviewRequired").value(false));
+        accounts.configureAuthor(operator, author.id(), false, true);
+        accounts.configureAuthor(operator, author.id(), true, true);
+        mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isUnauthorized());
+        assertThat(session.isInvalid()).isTrue();
+    }
+
+    @Test
     void authorLifecycle() {
         long admin = admin();
         var author = accounts.createAuthor(admin, login, "作者", password, true);

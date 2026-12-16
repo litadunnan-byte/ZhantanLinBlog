@@ -16,10 +16,10 @@ public class AccountService {
     public enum Role { ADMIN, AUTHOR }
 
     public record Account(long id, String username, String nickname, String bio,
-                          Role role, boolean active, boolean reviewRequired) {}
+                          Role role, boolean active, boolean reviewRequired, long sessionVersion) {}
 
     private static final String SELECT = """
-            SELECT u.id, u.username, p.nickname, p.bio, r.role_code, u.status, u.review_required
+            SELECT u.id, u.username, p.nickname, p.bio, r.role_code, u.status, u.review_required, u.session_version
             FROM users u JOIN user_profiles p ON p.user_id = u.id
             JOIN user_roles r ON r.user_id = u.id
             """;
@@ -75,8 +75,8 @@ public class AccountService {
     public Account configureAuthor(long operatorId, long authorId, boolean active, boolean reviewRequired) {
         requireAdmin(operatorId);
         if (get(authorId).role() != Role.AUTHOR) throw new IllegalArgumentException("只能配置投稿作者");
-        db.update("UPDATE users SET status = ?, review_required = ? WHERE id = ?",
-                active ? "ACTIVE" : "DISABLED", reviewRequired, authorId);
+        db.update("UPDATE users SET session_version = session_version + IF(?, 0, 1), status = ?, review_required = ? WHERE id = ?",
+                active, active ? "ACTIVE" : "DISABLED", reviewRequired, authorId);
         return get(authorId);
     }
 
@@ -105,7 +105,7 @@ public class AccountService {
         return db.query(SELECT + clause, (rs, row) -> new Account(
                 rs.getLong("id"), rs.getString("username"), rs.getString("nickname"),
                 rs.getString("bio"), Role.valueOf(rs.getString("role_code")),
-                "ACTIVE".equals(rs.getString("status")), rs.getBoolean("review_required")), args);
+                "ACTIVE".equals(rs.getString("status")), rs.getBoolean("review_required"), rs.getLong("session_version")), args);
     }
 
     private Account get(long id) {

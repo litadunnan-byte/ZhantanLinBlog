@@ -1,66 +1,54 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, Eye, EyeOff, LoaderCircle, LogOut } from 'lucide-vue-next'
 import { mode, modes, selectMode, syncTheme, system } from '../lib/theme'
 
-type Identity = { nickname: string, role: 'ADMIN' | 'AUTHOR' }
+import { useSession } from '../lib/session'
 
-const account = ref<Identity>()
+const { account, checking, pending, unavailable: offline, changed, cancelCheck } = useSession()
 const username = ref('')
 const password = ref('')
+const code = ref('')
+const needsCode = ref(false)
 const visible = ref(false)
 const remember = ref(false)
-const pending = ref(false)
-const checking = ref(true)
 const error = ref('')
 const passwordField = ref<HTMLInputElement>()
 const unavailable = '登录服务暂不可用，请稍后重试。'
-let statusCheck: AbortController | undefined
-
-function show(identity?: Identity) {
-  account.value = identity
+watch(account, identity => {
+  if (identity) {
+    username.value = password.value = code.value = error.value = ''
+    needsCode.value = remember.value = visible.value = false
+  }
   const title = identity ? (identity.role === 'ADMIN' ? '知识库' : '创作中心') : '登录知识库'
   document.title = title + ' · 米诺瓦尔的法师塔'
-}
-
-async function check() {
-  if (pending.value) return
-  statusCheck?.abort()
-  const request = statusCheck = new AbortController()
-  try {
-    const response = await fetch('/api/auth/me', { cache: 'no-store', signal: request.signal })
-    if (error.value === unavailable) error.value = ''
-    if (response.status === 401) show()
-    else if (response.ok) show(await response.json())
-    else throw new Error()
-  } catch {
-    if (request.signal.aborted) return
-    show()
-    error.value = unavailable
-  } finally {
-    if (!request.signal.aborted) checking.value = false
-  }
-}
+}, { immediate: true })
 
 async function submit() {
   if (pending.value || !username.value.trim() || !password.value) return
-  statusCheck?.abort()
+  cancelCheck()
   pending.value = true
   error.value = ''
   try {
     const response = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
-      body: JSON.stringify({ username: username.value.trim(), password: password.value, remember: remember.value }),
+      body: JSON.stringify({ username: username.value.trim(), password: password.value, remember: remember.value, code: code.value }),
     })
     if (response.status === 401) {
+      const factor = response.headers.get('X-Blog-Factor')
+      needsCode.value = Boolean(factor)
+      code.value = ''
+      if (factor) {
+        error.value = factor === 'REQUIRED' ? '请输入验证器中的六位动态码。' : '动态码无效或已使用，请重试。'
+        visible.value = false
+        return
+      }
       error.value = '用户名或密码不正确，或账号已停用。'
       password.value = ''
       passwordField.value?.focus()
     } else if (response.ok) {
-      show(await response.json())
-      username.value = password.value = ''
-      remember.value = visible.value = false
+      changed(await response.json())
     } else throw new Error()
   } catch {
     error.value = unavailable
@@ -70,13 +58,13 @@ async function submit() {
 }
 
 async function logout() {
-  statusCheck?.abort()
+  cancelCheck()
   pending.value = true
   error.value = ''
   try {
     const response = await fetch('/api/auth/logout', { method: 'POST', headers: { 'X-Blog-Request': '1' } })
     if (!response.ok) throw new Error()
-    show()
+    changed()
   } catch {
     error.value = '退出未完成，请重试。'
   } finally {
@@ -86,13 +74,9 @@ async function logout() {
 
 onMounted(() => {
   system.addEventListener('change', syncTheme)
-  window.addEventListener('focus', check)
-  check()
 })
 onBeforeUnmount(() => {
-  statusCheck?.abort()
   system.removeEventListener('change', syncTheme)
-  window.removeEventListener('focus', check)
 })
 </script>
 
@@ -113,8 +97,8 @@ onBeforeUnmount(() => {
       <section v-else-if="account">
         <h1>{{ account.role === 'ADMIN' ? '知识库' : '创作中心' }}</h1>
         <p>{{ account.nickname }} · {{ account.role === 'ADMIN' ? '管理员' : '投稿作者' }}</p>
-        <p role="status">已登录，工作区尚未开放。</p>
-        <p v-if="error" role="alert">{{ error }}</p>
+        <p role="status">{{ account.role === 'ADMIN' ? '可管理知识库与账号，自己的文章可直接发布。' : account.reviewRequired ? '可管理自己的稿件，发布和更新需送审。' : '可管理自己的稿件，发布和更新无需送审。' }}</p>
+        <p v-if="error || offline" role="alert">{{ error || unavailable }}</p>
         <button class="primary" :disabled="pending" @click="logout"><LogOut :size="17" />退出登录</button>
       </section>
       <form v-else method="post" @submit.prevent="submit">
@@ -130,8 +114,13 @@ onBeforeUnmount(() => {
             <EyeOff v-if="visible" :size="18" /><Eye v-else :size="18" />
           </button>
         </div>
+        <template v-if="needsCode">
+          <label for="login-code">动态验证码</label>
+          <input id="login-code" v-model="code" inputmode="numeric" autocomplete="one-time-code"
+            required pattern="[0-9]{6}" maxlength="6" />
+        </template>
         <label class="remember"><input v-model="remember" type="checkbox" />记住当前设备（7 天）</label>
-        <p v-if="error" role="alert">{{ error }}</p>
+        <p v-if="error || offline" role="alert">{{ error || unavailable }}</p>
         <button class="primary" :disabled="pending || !username.trim() || !password">
           <LoaderCircle v-if="pending" class="spinner" :size="17" />{{ pending ? '正在登录…' : '登录' }}
         </button>

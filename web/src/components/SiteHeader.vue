@@ -2,10 +2,12 @@
 import { defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 'vue'
 import { CircleUserRound, Menu, Search, X } from 'lucide-vue-next'
 import { modes, mode, system, syncTheme, selectMode } from '../lib/theme'
+import { useSession } from '../lib/session'
 import { owner } from '../lib/profile'
 import type { LoadState, PublicPost } from '../types'
 
 defineProps<{ posts: PublicPost[], state: LoadState, route: string }>()
+const { account } = useSession()
 const menu = ref<'theme' | 'mobile' | null>(null)
 const header = ref<HTMLElement>()
 const dialog = ref<HTMLDialogElement>()
@@ -66,14 +68,14 @@ onBeforeUnmount(() => {
       </button>
       <button class="desktop" :aria-label="'主题：' + mode.name" :aria-expanded="menu === 'theme'"
         @click="menu = menu === 'theme' ? null : 'theme'"><component :is="mode.icon" /></button>
-      <a class="desktop profile" href="#/about" @click="closeMenu()"><img v-if="owner.avatar" :src="owner.avatar" alt="" /><CircleUserRound v-else />{{ owner.name }}</a>
+      <a class="desktop profile" href="#/about" @click="closeMenu()"><img v-if="owner.avatar && (!account || account.role === 'ADMIN')" :src="owner.avatar" alt="" /><CircleUserRound v-else />{{ account?.nickname ?? owner.name }}</a>
       <button class="mobile" aria-label="导航菜单" :aria-expanded="menu === 'mobile'"
         @click="menu = menu === 'mobile' ? null : 'mobile'">
         <X v-if="menu === 'mobile'" /><Menu v-else />
       </button>
       <div v-if="menu" class="panel">
         <nav v-if="menu === 'mobile'" aria-label="手机导航" @click="menu = null">
-          <a href="#/about"><img v-if="owner.avatar" :src="owner.avatar" alt="" /><CircleUserRound v-else />{{ owner.name }}</a>
+          <a href="#/about"><img v-if="owner.avatar && (!account || account.role === 'ADMIN')" :src="owner.avatar" alt="" /><CircleUserRound v-else />{{ account?.nickname ?? owner.name }}</a>
           <a v-for="link in links" :key="link.href" :href="link.href"
           :aria-current="(route || '#top') === link.href ? 'page' : undefined">{{ link.name }}</a>
         </nav>
