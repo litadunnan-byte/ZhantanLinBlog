@@ -5,6 +5,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -13,8 +16,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
+@AutoConfigureMockMvc
 @ActiveProfiles("mysql")
 @EnabledIfSystemProperty(named = "blog.mysql.test", matches = "true")
 @Transactional
@@ -29,6 +35,34 @@ class AccountIntegrationTest {
         return db.queryForList("SELECT user_id FROM user_roles WHERE role_code = 'ADMIN'", Long.class)
                 .stream().findFirst().orElseGet(() ->
                         accounts.initializeAdmin("admin-" + login, "测试站长", password).id());
+    }
+
+    @Test
+    void loginAndLogout(@Autowired MockMvc mvc) throws Exception {
+        long operator = admin();
+        var author = accounts.createAuthor(operator, login, "示例作者", password, true);
+        String body = """
+                {"username":"%s","password":"%s","remember":true}
+                """.formatted(login, password);
+        mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/auth/login").header("X-Blog-Request", "1")
+                        .contentType("application/json").content(body.replace(password, "incorrect")))
+                .andExpect(status().isUnauthorized());
+        var result = mvc.perform(post("/api/auth/login").header("X-Blog-Request", "1")
+                        .contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.nickname").value("示例作者"))
+                .andExpect(jsonPath("$.role").value("AUTHOR")).andExpect(jsonPath("$.username").doesNotExist())
+                .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Max-Age=604800")))
+                .andReturn();
+        var session = (MockHttpSession) result.getRequest().getSession(false);
+        mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isOk());
+        mvc.perform(post("/api/auth/logout").session(session).header("X-Blog-Request", "1"))
+                .andExpect(status().isNoContent());
+        assertThat(session.isInvalid()).isTrue();
+        accounts.configureAuthor(operator, author.id(), false, true);
+        mvc.perform(post("/api/auth/login").header("X-Blog-Request", "1")
+                        .contentType("application/json").content(body))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test

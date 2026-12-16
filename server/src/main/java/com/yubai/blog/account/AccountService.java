@@ -85,6 +85,10 @@ public class AccountService {
         return accounts(" ORDER BY u.id");
     }
 
+    public Optional<Account> activeAccount(long id) {
+        return accounts(" WHERE u.id = ? AND u.status = 'ACTIVE'", id).stream().findFirst();
+    }
+
     public Optional<Account> verify(String username, String password) {
         if (username == null || password == null) return Optional.empty();
         return accounts(" WHERE u.username = ?", username.strip()).stream()

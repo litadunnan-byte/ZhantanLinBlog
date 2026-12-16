@@ -1,5 +1,13 @@
 server:
   port: 8080
+  servlet:
+    session:
+      tracking-modes: cookie
+      timeout: 30m
+      cookie:
+        name: MINOVALE_SESSION
+        http-only: true
+        same-site: lax
 
 spring:
   application:
