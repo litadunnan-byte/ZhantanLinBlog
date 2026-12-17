@@ -51,6 +51,8 @@ async function toggleFavorite(path: string) {
 }
 const query = ref('')
 const selected = ref('')
+const fileFocus = ref(false)
+const highlightFile = computed(() => fileFocus.value && showFiles.value && !!selected.value)
 const nav = ref(!matchMedia('(max-width: 900px)').matches)
 const list = ref(true)
 const focus = ref(false)
@@ -65,7 +67,7 @@ const filters = [
 function directory(note: Note) {
   return note.source.slice(0, note.source.lastIndexOf('/') + 1) || '/'
 }
-const treeMode = ref(false)
+const showFiles = ref(true)
 const unfolded = ref(new Set<string>())
 type Branch = { path: string, name: string, children: Map<string, Branch>, files: Note[] }
 const directories = ref<string[]>([])
@@ -157,7 +159,7 @@ const rows = computed(() => {
     if (!unfolded.value.has(node.path)) return
     const children = [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
     for (const child of children) visit(child, depth + 1)
-    if (treeMode.value) {
+    if (showFiles.value) {
       for (const file of node.files) visible.push({ node, depth: depth + 1, file })
     }
   }
@@ -235,7 +237,8 @@ function restore() {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
     if (!Array.isArray(saved?.tabs)) return false
-    treeMode.value = saved.treeMode === true
+    fileFocus.value = saved.fileFocus === true
+    showFiles.value = saved.showFiles !== false
     if (saved.view === 'title' || saved.view === 'excerpt') view.value = saved.view
     if (Array.isArray(saved.expanded)) {
       const restored = new Set(saved.expanded)
@@ -264,7 +267,8 @@ function save() {
   if (!initialized || !ids.size) return
   try {
     localStorage.setItem(storageKey, JSON.stringify({
-      treeMode: treeMode.value,
+      fileFocus: fileFocus.value,
+      showFiles: showFiles.value,
       view: view.value,
       scope: scope.value,
       expanded: [...unfolded.value].map(path => folderIds.get(path)),
@@ -304,6 +308,7 @@ function filter(key: string, path = '') {
   if (key === 'recent' || key === 'favorites') sync()
   category.value = tag.value = ''
   scope.value = key
+  fileFocus.value = false
   folder.value = path
   query.value = ''
   save()
@@ -312,6 +317,7 @@ function filter(key: string, path = '') {
 function open(note: Note) {
   if (!tabs.value.includes(note.source)) tabs.value.push(note.source)
   sync({ source: note.source })
+  fileFocus.value = true
   selected.value = note.source
   save()
   if (matchMedia('(max-width: 700px)').matches) list.value = false
@@ -399,14 +405,17 @@ watch([selected, active], async ([path, note], _, cleanup) => {
 })
 function startDraft(path: string) {
   newMenu.value = ''
+  unfolded.value.add(path)
   const id = ++nextDraft
   const key = 'draft:' + id
   drafts.value.push({ id, path: key, folder: path, title: '未命名', dirty: false })
   tabs.value.push(key)
+  fileFocus.value = true
   selected.value = key
   if (matchMedia('(max-width: 700px)').matches) list.value = false
 }
 function selectTab(path: string) {
+  fileFocus.value = true
   const note = bySource.value.get(path)
   if (note) open(note)
   else selected.value = path
@@ -441,6 +450,64 @@ function removeDraft(draft: DraftTab) {
   if (!drafts.value.includes(draft)) return
   drafts.value = drafts.value.filter(d => d.id !== draft.id)
   close(draft.path)
+}
+const renameDialog = ref<HTMLDialogElement>()
+const renameField = ref<HTMLInputElement>()
+const oldPath = ref('')
+const newName = ref('')
+const renameError = ref('')
+const renaming = ref(false)
+function beginRename(event: Event, path: string) {
+  if (path === '/' || busy.value || matchMedia('(pointer: coarse), (hover: none)').matches) return
+  event.preventDefault()
+  oldPath.value = path
+  newName.value = path.replace(/\/$/, '').split('/').pop()!
+  if (!path.endsWith('/')) newName.value = newName.value.slice(0, -3)
+  renameError.value = ''
+  renameDialog.value?.showModal()
+  nextTick(() => renameField.value?.select())
+}
+async function rename() {
+  if (renaming.value || !newName.value.trim()) return
+  if (drafts.value.some(d => d.dirty || !bySource.value.has(d.path))) {
+    renameError.value = '请先保存修改或关闭空白笔记。'
+    return
+  }
+  renaming.value = true
+  const source = oldPath.value
+  try {
+    await queue
+    const response = await fetch('/api/library/rename', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify({ source, name: newName.value.trim() }),
+    })
+    if (!response.ok) {
+      renameError.value = response.status === 409 ? '名称已存在或文件有变化，请检查后重试。'
+        : response.status === 403 ? '此次改名涉及公开文章，暂不支持。'
+        : response.status === 400 ? '请输入有效名称，不含路径。' : '重命名失败，请刷新后重试。'
+      return
+    }
+    const target = await response.text()
+    function remap(path: string) {
+      return path === source || (source.endsWith('/') && path.startsWith(source))
+        ? target + path.slice(source.length) : path
+    }
+    drafts.value = []
+    tabs.value = tabs.value.map(remap)
+    selected.value = remap(selected.value)
+    folder.value = remap(folder.value)
+    unfolded.value = new Set([...unfolded.value].map(remap))
+    for (const [path, y] of [...positions]) {
+      positions.delete(path)
+      positions.set(remap(path), y)
+    }
+    await load()
+    renameDialog.value?.close()
+  } catch {
+    renameError.value = '无法确认结果，请刷新查看。'
+  } finally {
+    renaming.value = false
+  }
 }
 const profile = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
@@ -490,10 +557,23 @@ onUnmounted(() => {
         </div>
       </div>
     </header>
+    <dialog ref="renameDialog" aria-labelledby="rename-title" @cancel="renaming && $event.preventDefault()">
+      <form @submit.prevent="rename">
+        <b id="rename-title">{{ oldPath.endsWith('/') ? '重命名文件夹' : '重命名文件' }}</b>
+        <small>{{ oldPath }}</small>
+        <input ref="renameField" v-model="newName" required maxlength="160" aria-label="新名称" :readonly="renaming" />
+        <small v-if="!oldPath.endsWith('/')">保留 .md 扩展名，笔记标题不变。</small>
+        <p v-if="renameError" role="alert">{{ renameError }}</p>
+        <div>
+          <button type="button" :disabled="renaming" @click="renameDialog?.close()">取消</button>
+          <button class="confirm" :disabled="renaming || !newName.trim()">重命名</button>
+        </div>
+      </form>
+    </dialog>
     <p v-if="syncError" role="alert">收藏或阅读记录同步失败，请刷新后重试。</p>
     <div class="panes">
       <nav v-if="nav && !focus" @scroll="closeNewMenu">
-        <button v-for="f in filters" :key="f.key" :aria-pressed="!folder && !category && !tag && scope === f.key" @click="filter(f.key)">
+        <button v-for="f in filters" :key="f.key" :aria-pressed="!highlightFile && !folder && !category && !tag && scope === f.key" @click="filter(f.key)">
           <component :is="f.icon" />{{ f.name }}<small>{{ collection(f.key).length }}</small>
         </button>
         <details class="facets">
@@ -503,7 +583,7 @@ onUnmounted(() => {
             <button v-if="node.children.size" class="toggle" :aria-expanded="expandedCategories.has(node.path)"
               :aria-label="'展开或收起' + node.name" @click="toggleCategory(node.path)"><ChevronRight /></button>
             <i v-else />
-            <button :title="node.path" :aria-pressed="category === node.path" @click="selectFacet('category', node.path)">
+            <button :title="node.path" :aria-pressed="!highlightFile && category === node.path" @click="selectFacet('category', node.path)">
               <span>{{ node.name }}</span><small>{{ node.count }}</small>
             </button>
           </div>
@@ -512,30 +592,33 @@ onUnmounted(() => {
         <details class="facets">
           <summary>标签</summary>
           <div class="tags">
-            <button v-for="[name, count] in tagCounts" :key="name" :aria-pressed="tag === name"
+            <button v-for="[name, count] in tagCounts" :key="name" :aria-pressed="!highlightFile && tag === name"
               @click="selectFacet('tag', name)">{{ name }} <small>{{ count }}</small></button>
           </div>
           <p v-if="!tagCounts.length">暂无标签</p>
         </details>
-        <div class="tree-heading">
+        <div class="tree-heading" title="右键或 F2 重命名文件和文件夹">
           <h2>文件目录</h2>
-          <button :aria-pressed="treeMode" title="切换文件树模式" @click="treeMode = !treeMode; save()">
-            {{ treeMode ? '文件树' : '文件夹' }}
+          <button @click="showFiles = !showFiles; save()">
+            {{ showFiles ? '隐藏笔记' : '显示笔记' }}
           </button>
         </div>
         <div v-for="{ node, depth, file } in rows" :key="file?.source ?? node.path"
           class="entry" :style="{ paddingLeft: Math.min(depth, 6) * 12 + 'px' }">
-          <button v-if="file" :title="file.source" :aria-current="selected === file.source" @click="open(file)">
-            <FileText /><span>{{ file.source.split('/').pop() }}</span>
-          </button>
+          <template v-if="file">
+            <i aria-hidden="true" />
+            <button :title="file.source" @contextmenu="beginRename($event, file.source)" @keydown.f2="beginRename($event, file.source)" :aria-current="highlightFile && selected === file.source" @click="open(file)">
+              <FileText /><span>{{ file.source.split('/').pop() }}</span>
+            </button>
+          </template>
           <template v-else>
-            <button v-if="node.children.size || (treeMode && node.files.length)" class="toggle"
+            <button v-if="node.children.size || (showFiles && node.files.length)" class="toggle"
               :aria-label="node.name" :aria-expanded="unfolded.has(node.path)" @click="toggle(node.path)">
               <ChevronRight />
             </button>
             <i v-else />
-            <button class="folder-name" :title="node.path" :aria-pressed="folder === node.path"
-              @click="treeMode ? toggle(node.path) : filter('', node.path)">
+            <button class="folder-name" :title="node.path" @contextmenu="beginRename($event, node.path)" @keydown.f2="beginRename($event, node.path)" :aria-pressed="!highlightFile && folder === node.path"
+              @click="unfolded.add(node.path); filter('', node.path)">
               <Folder /><span>{{ node.name }}</span>
             </button>
             <button class="add-note" :title="'在' + node.name + '中新建'" :disabled="creating"
@@ -565,7 +648,7 @@ onUnmounted(() => {
         <button v-if="category || tag" class="facet-clear" title="取消筛选" @click="filter('')">
           {{ category || '#' + tag }}<X />
         </button>
-        <button v-for="n in results" :key="n.source" :title="n.source" :aria-current="active === n" @click="open(n)">
+        <button v-for="n in results" :key="n.source" @contextmenu="beginRename($event, n.source)" @keydown.f2="beginRename($event, n.source)" :title="n.source" :aria-current="active === n" @click="open(n)">
           <b><Star v-if="favorites.has(n.source)" class="marked" aria-label="已收藏" />{{ n.title }}</b>
           <small v-if="view !== 'title'">{{ scope === 'edited' ? editTime.format(n.modifiedAt) : n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
           <span v-if="view === 'excerpt' && n.excerpt" class="excerpt">{{ n.excerpt }}</span>
@@ -609,6 +692,12 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+dialog { margin: auto; width: min(380px, 92vw); padding: 22px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--bg); }
+dialog::backdrop { background: #1116; }
+form { display: grid; gap: 12px; overflow-wrap: anywhere; }
+form div { display: flex; justify-content: flex-end; gap: 8px; }
+form .confirm { background: var(--accent-soft); color: var(--accent); }
+form p { margin: 0; }
 .library { height: 100dvh; display: flex; flex-direction: column; font-size: 14px; }
 header, button, a, .panes { display: flex; }
 header, button, a { align-items: center; gap: 8px; }
@@ -666,6 +755,7 @@ section .facet-clear { display: flex; justify-content: space-between; padding: 7
 .entry .toggle, .entry i { flex: 0 0 24px; }
 .toggle[aria-expanded=true] svg { transform: rotate(90deg); }
 nav button, section button { width: 100%; overflow-wrap: anywhere; }
+nav button:hover:not([aria-pressed=true], [aria-current=true], .add-note) { background: var(--line); color: var(--ink); }
 nav small { margin-left: auto; }
 small, p, h2 { color: var(--muted); font-size: 13px; }
 h2, p { margin: 24px 10px 10px; }

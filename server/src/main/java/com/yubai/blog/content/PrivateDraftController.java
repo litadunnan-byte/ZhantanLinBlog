@@ -23,8 +23,10 @@ class PrivateDraftController {
     private final ContentProperties properties;
     private final ObjectMapper json;
     private final MarkdownParser parser;
+    private final LibraryRename rename;
 
-    PrivateDraftController(ContentProperties properties, ObjectMapper json, MarkdownParser parser) {
+    PrivateDraftController(ContentProperties properties, ObjectMapper json, MarkdownParser parser, LibraryRename rename) {
+        this.rename = rename;
         this.parser = parser;
         this.properties = properties;
         this.json = json;
@@ -94,6 +96,37 @@ class PrivateDraftController {
             }
         }
         return parent;
+    }
+
+    record Rename(String source, String name) {}
+
+    @PostMapping("/api/library/rename")
+    @Access(roles = {ADMIN, AUTHOR})
+    public synchronized String rename(@RequestAttribute("currentAccount") AccountService.Account user,
+                                      @RequestBody Rename input) throws IOException {
+        String source = input.source();
+        if (source == null || source.startsWith("/") || input.name() == null) throw new ResponseStatusException(BAD_REQUEST);
+        boolean folder = source.endsWith("/");
+        String relative = folder ? source.substring(0, source.length() - 1) : source;
+        if (!folder && !relative.toLowerCase(java.util.Locale.ROOT).endsWith(".md"))
+            throw new ResponseStatusException(BAD_REQUEST);
+        int index = relative.lastIndexOf('/') + 1;
+        String prefix = relative.substring(0, index);
+        String leaf = relative.substring(index);
+        validate(leaf);
+        String name = folder ? input.name() : input.name().replaceFirst("(?i)[.]md$", "");
+        validate(name);
+        if (!folder) name += leaf.substring(leaf.length() - 3);
+        Path root = resolveFolder(user, "");
+        Path parent = resolveFolder(user, prefix);
+        Path from = parent.resolve(leaf);
+        Path to = parent.resolve(name);
+        if (!(folder ? Files.isDirectory(from, LinkOption.NOFOLLOW_LINKS)
+                : Files.isRegularFile(from, LinkOption.NOFOLLOW_LINKS)) || !from.toRealPath().equals(from))
+            throw new ResponseStatusException(NOT_FOUND);
+        if (Files.exists(to, LinkOption.NOFOLLOW_LINKS)) throw new ResponseStatusException(CONFLICT);
+        rename.apply(user, root, from, to);
+        return prefix + name + (folder ? "/" : "");
     }
 
     record Draft(String title, String folder, String body, String revision) {}

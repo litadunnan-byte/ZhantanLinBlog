@@ -134,6 +134,35 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void renamePrivateFiles(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var parent = java.nio.file.Files.createDirectories(directory.resolve("rename"));
+        java.nio.file.Files.writeString(parent.resolve("first.md"), "body");
+        var ref = java.nio.file.Files.writeString(directory.resolve("ref.md"), "[[rename/first]] [link](rename/first.md)");
+        mvc.perform(post("/api/library/activity").session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(java.util.Map.of("source","rename/first.md","favorite",true))))
+                .andExpect(status().isOk());
+        String url = "/api/library/rename";
+        var input = java.util.Map.of("source","rename/first.md","name","second");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(input))).andExpect(status().isOk());
+        assertThat(java.nio.file.Files.readString(parent.resolve("second.md"))).contains("title: \"first\"");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(java.util.Map.of("source","rename/","name","renamed"))))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/library/activity").session(session))
+                .andExpect(jsonPath("$.favorites").value(org.hamcrest.Matchers.hasItem("renamed/second.md")));
+        assertThat(java.nio.file.Files.readString(ref)).contains("[[renamed/second]]", "(renamed/second.md)");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(java.util.Map.of("source","renamed/","name","../bad"))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void reopenPrivateNote(@Autowired MockMvc mvc) throws Exception {
         long id = admin();
         var session = new MockHttpSession();
