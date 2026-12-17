@@ -457,7 +457,54 @@ const oldPath = ref('')
 const newName = ref('')
 const renameError = ref('')
 const renaming = ref(false)
+const fileMenu = ref<HTMLElement>()
+const menuPath = ref('')
+const clipboard = ref<{ path: string, copy: boolean }>()
+const destination = ref('/')
+const action = ref<'rename' | 'move' | 'copy'>('rename')
+const targets = computed(() => ['/', ...directories.value].filter(dir =>
+  !oldPath.value.endsWith('/') || !dir.startsWith(oldPath.value)))
+function context(event: MouseEvent, path: string) {
+  if (renaming.value || busy.value || matchMedia('(pointer: coarse), (hover: none)').matches) return
+  event.preventDefault()
+  const menu = fileMenu.value!
+  menuPath.value = path
+  menu.showPopover()
+  nextTick(() => {
+    menu.style.left = Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 6)) + 'px'
+    menu.style.top = Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 6)) + 'px'
+  })
+}
+function capture(path: string, copy: boolean) {
+  fileMenu.value?.hidePopover()
+  if (path !== '/') clipboard.value = { path, copy }
+}
+function transfer(path: string, copy: boolean, target: string) {
+  fileMenu.value?.hidePopover()
+  oldPath.value = path
+  action.value = copy ? 'copy' : 'move'
+  destination.value = target
+  renameError.value = ''
+  void rename()
+}
+function paste(path: string) {
+  if (!clipboard.value) return
+  const parent = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1) || '/'
+  transfer(clipboard.value.path, clipboard.value.copy, parent)
+}
+function fileKey(event: KeyboardEvent, path: string) {
+  if (renaming.value) return
+  if (event.key === 'F2') return beginRename(event, path)
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (!['c','x','v'].includes(key)) return
+  event.preventDefault()
+  if (key === 'v') paste(path)
+  else capture(path, key === 'c')
+}
 function beginRename(event: Event, path: string) {
+  fileMenu.value?.hidePopover()
+  action.value = 'rename'
   if (path === '/' || busy.value || matchMedia('(pointer: coarse), (hover: none)').matches) return
   event.preventDefault()
   oldPath.value = path
@@ -468,7 +515,12 @@ function beginRename(event: Event, path: string) {
   nextTick(() => renameField.value?.select())
 }
 async function rename() {
-  if (renaming.value || !newName.value.trim()) return
+  const moving = action.value !== 'rename'
+  if (renaming.value || (!moving && !newName.value.trim())) return
+  if (moving && !targets.value.includes(destination.value)) {
+    renameError.value = '不能放入自身或子目录，请另选目录。'
+    return
+  }
   if (drafts.value.some(d => d.dirty || !bySource.value.has(d.path))) {
     renameError.value = '请先保存修改或关闭空白笔记。'
     return
@@ -477,17 +529,28 @@ async function rename() {
   const source = oldPath.value
   try {
     await queue
-    const response = await fetch('/api/library/rename', {
+    const response = await fetch(moving ? '/api/library/transfer' : '/api/library/rename', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
-      body: JSON.stringify({ source, name: newName.value.trim() }),
+      body: JSON.stringify(moving ? { source, destination: destination.value, copy: action.value === 'copy' } : { source, name: newName.value.trim() }),
     })
     if (!response.ok) {
       renameError.value = response.status === 409 ? '名称已存在或文件有变化，请检查后重试。'
-        : response.status === 403 ? '此次改名涉及公开文章，暂不支持。'
-        : response.status === 400 ? '请输入有效名称，不含路径。' : '重命名失败，请刷新后重试。'
+        : response.status === 403 ? '此次操作涉及公开文章，暂不支持。'
+        : response.status === 422 ? '目录包含非 Markdown 文件，无法完整复制。'
+        : response.status === 400 ? '名称或目标目录无效。' : '操作失败，请刷新后重试。'
       return
     }
     const target = await response.text()
+    if (moving) {
+      unfolded.value.add(destination.value)
+      if (action.value === 'copy') {
+        await load()
+        filter('', destination.value)
+        renameDialog.value?.close()
+        return
+      }
+    }
+    if (clipboard.value?.path === source || (source.endsWith('/') && clipboard.value?.path.startsWith(source))) clipboard.value = undefined
     function remap(path: string) {
       return path === source || (source.endsWith('/') && path.startsWith(source))
         ? target + path.slice(source.length) : path
@@ -502,6 +565,7 @@ async function rename() {
       positions.set(remap(path), y)
     }
     await load()
+    if (moving) filter('', destination.value)
     renameDialog.value?.close()
   } catch {
     renameError.value = '无法确认结果，请刷新查看。'
@@ -557,6 +621,16 @@ onUnmounted(() => {
         </div>
       </div>
     </header>
+    <div ref="fileMenu" popover="auto" class="file-menu">
+      <template v-if="menuPath !== '/'">
+        <button @click="capture(menuPath, true)">复制 <small>Ctrl+C</small></button>
+        <button @click="capture(menuPath, false)">剪切 <small>Ctrl+X</small></button>
+      </template>
+      <button :disabled="!clipboard" @click="paste(menuPath)">粘贴 <small>Ctrl+V</small></button>
+      <template v-if="menuPath !== '/'">
+        <button @click="beginRename($event, menuPath)">重命名 <small>F2</small></button>
+      </template>
+    </div>
     <dialog ref="renameDialog" aria-labelledby="rename-title" @cancel="renaming && $event.preventDefault()">
       <form @submit.prevent="rename">
         <b id="rename-title">{{ oldPath.endsWith('/') ? '重命名文件夹' : '重命名文件' }}</b>
@@ -571,7 +645,10 @@ onUnmounted(() => {
       </form>
     </dialog>
     <p v-if="syncError" role="alert">收藏或阅读记录同步失败，请刷新后重试。</p>
-    <div class="panes">
+    <p v-if="action !== 'rename' && renameError" role="alert" class="transfer-error">
+      {{ renameError }} <button aria-label="关闭提示" @click="renameError = ''"><X /></button>
+    </p>
+    <div class="panes" :inert="renaming">
       <nav v-if="nav && !focus" @scroll="closeNewMenu">
         <button v-for="f in filters" :key="f.key" :aria-pressed="!highlightFile && !folder && !category && !tag && scope === f.key" @click="filter(f.key)">
           <component :is="f.icon" />{{ f.name }}<small>{{ collection(f.key).length }}</small>
@@ -603,11 +680,15 @@ onUnmounted(() => {
             {{ showFiles ? '隐藏笔记' : '显示笔记' }}
           </button>
         </div>
+        <div v-if="clipboard" class="clip">
+          <span :title="clipboard.path">{{ clipboard.copy ? '已复制' : '待移动' }} · {{ clipboard.path }}</span>
+          <button aria-label="清空剪贴板" @click="clipboard = undefined"><X /></button>
+        </div>
         <div v-for="{ node, depth, file } in rows" :key="file?.source ?? node.path"
           class="entry" :style="{ paddingLeft: Math.min(depth, 6) * 12 + 'px' }">
           <template v-if="file">
             <i aria-hidden="true" />
-            <button :title="file.source" @contextmenu="beginRename($event, file.source)" @keydown.f2="beginRename($event, file.source)" :aria-current="highlightFile && selected === file.source" @click="open(file)">
+            <button :title="file.source" @contextmenu="context($event, file.source)" @keydown="fileKey($event, file.source)" :aria-current="highlightFile && selected === file.source" @click="open(file)">
               <FileText /><span>{{ file.source.split('/').pop() }}</span>
             </button>
           </template>
@@ -617,7 +698,7 @@ onUnmounted(() => {
               <ChevronRight />
             </button>
             <i v-else />
-            <button class="folder-name" :title="node.path" @contextmenu="beginRename($event, node.path)" @keydown.f2="beginRename($event, node.path)" :aria-pressed="!highlightFile && folder === node.path"
+            <button class="folder-name" :title="node.path" @contextmenu="context($event, node.path)" @keydown="fileKey($event, node.path)" :aria-pressed="!highlightFile && folder === node.path"
               @click="filter('', node.path)" @dblclick="toggle(node.path)">
               <Folder /><span>{{ node.name }}</span>
             </button>
@@ -648,7 +729,7 @@ onUnmounted(() => {
         <button v-if="category || tag" class="facet-clear" title="取消筛选" @click="filter('')">
           {{ category || '#' + tag }}<X />
         </button>
-        <button v-for="n in results" :key="n.source" @contextmenu="beginRename($event, n.source)" @keydown.f2="beginRename($event, n.source)" :title="n.source" :aria-current="active === n" @click="open(n)">
+        <button v-for="n in results" :key="n.source" @contextmenu="context($event, n.source)" @keydown="fileKey($event, n.source)" :title="n.source" :aria-current="active === n" @click="open(n)">
           <b><Star v-if="favorites.has(n.source)" class="marked" aria-label="已收藏" />{{ n.title }}</b>
           <small v-if="view !== 'title'">{{ scope === 'edited' ? editTime.format(n.modifiedAt) : n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
           <span v-if="view === 'excerpt' && n.excerpt" class="excerpt">{{ n.excerpt }}</span>
@@ -692,6 +773,10 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.file-menu { position: fixed; margin: 0; width: 178px; padding: 5px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 5px 20px #0002; }
+.file-menu button { width: 100%; justify-content: space-between; }
+.file-menu button:disabled { opacity: .5; cursor: default; }
+.transfer-error { display: flex; align-items: center; justify-content: center; margin: 0; background: var(--surface); }
 dialog { margin: auto; width: min(380px, 92vw); padding: 22px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--bg); }
 dialog::backdrop { background: #1116; }
 form { display: grid; gap: 12px; overflow-wrap: anywhere; }
@@ -732,6 +817,9 @@ summary { padding: 8px 9px; cursor: pointer; font-weight: 500; }
 .tags { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px; }
 .tags button { width: auto; max-width: 100%; border: 1px solid var(--line); padding: 5px 7px; font-size: 13px; }
 section .facet-clear { display: flex; justify-content: space-between; padding: 7px 10px; background: var(--accent-soft); color: var(--accent); }
+.clip { display: flex; align-items: center; font-size: 12px; color: var(--muted); }
+.clip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clip button { width: auto; margin-left: auto; padding: 5px; }
 .tree-heading, .entry { display: flex; align-items: center; }
 .tree-heading { margin: 20px 0 6px; justify-content: space-between; }
 .tree-heading h2 { margin: 0 9px; }

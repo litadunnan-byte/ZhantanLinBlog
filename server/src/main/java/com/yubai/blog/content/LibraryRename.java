@@ -35,6 +35,10 @@ class LibraryRename {
     private record Change(Path path, String before, String after) {}
 
     void apply(AccountService.Account user, Path root, Path from, Path to) throws IOException {
+        transfer(user, root, from, to, false);
+    }
+
+    void transfer(AccountService.Account user, Path root, Path from, Path to, boolean copy) throws IOException {
         var docs = user.role() == AccountService.Role.ADMIN ? content.originals() : content.authorNotes(user.id());
         var moved = new HashMap<Path, Path>();
         for (var doc : docs) {
@@ -53,12 +57,16 @@ class LibraryRename {
             if (aliases.put(stem, root.resolve(doc.post().source())) != null) ambiguous.add(stem);
         }
         ambiguous.forEach(aliases::remove);
+        if (copy) {
+            copyTree(root, from, to, moved, aliases);
+            return;
+        }
         List<Change> changes = new ArrayList<>();
         for (var doc : docs) {
             Path file = root.resolve(doc.post().source());
             String before = Files.readString(file);
             String after = rewrite(before, file, moved.getOrDefault(file, file), moved, root, aliases);
-            if (file.equals(from)) after = preserveTitle(after, doc.post().title());
+            if (file.equals(from) && !from.getFileName().equals(to.getFileName())) after = preserveTitle(after, doc.post().title());
             if (!after.equals(before)) {
                 if (doc.post().visibility() == Visibility.PUBLIC) throw new ResponseStatusException(FORBIDDEN);
                 changes.add(new Change(file, before, after));
@@ -86,6 +94,35 @@ class LibraryRename {
             if (renamed[0]) Files.move(to, from);
             for (var c : written) replace(c.path(), c.after(), c.before());
             throw new ResponseStatusException(CONFLICT, null, ex);
+        }
+    }
+
+    private static void copyTree(Path root, Path from, Path to, Map<Path, Path> moved,
+                                 Map<String, Path> aliases) throws IOException {
+        List<Path> entries;
+        try (var walk = Files.walk(from)) {
+            entries = walk.toList();
+        }
+        var created = new ArrayDeque<Path>();
+        try {
+            for (var file : entries) {
+                if (file.getFileName().toString().startsWith(".") || !file.toRealPath().equals(file)
+                        || Files.isSymbolicLink(file)) throw new ResponseStatusException(BAD_REQUEST);
+                Path target = to.resolve(from.relativize(file));
+                if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectory(target);
+                    created.push(target);
+                } else {
+                    if (!moved.containsKey(file)) throw new ResponseStatusException(UNPROCESSABLE_ENTITY);
+                    String text = rewrite(Files.readString(file), file, target, moved, root, aliases);
+                    Files.createFile(target);
+                    created.push(target);
+                    Files.writeString(target, text);
+                }
+            }
+        } catch (IOException | RuntimeException ex) {
+            for (Path path : created) Files.deleteIfExists(path);
+            throw ex;
         }
     }
 
@@ -140,6 +177,8 @@ class LibraryRename {
                     if (alias != null) old = alias;
                 }
                 Path replacement = moved.get(old);
+                if (replacement == null && !wiki && !file.getParent().equals(next.getParent())
+                        && old.startsWith(root) && Files.isRegularFile(old, LinkOption.NOFOLLOW_LINKS)) replacement = old;
                 if (replacement == null) return Matcher.quoteReplacement(original);
                 String path = shortName ? replacement.getFileName().toString()
                         : relative(wiki ? root : next.getParent(), replacement);

@@ -134,6 +134,38 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void transferPrivateNotes(@Autowired MockMvc mvc) throws Exception {
+        var session = new MockHttpSession();
+        long id = admin();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var parent = java.nio.file.Files.createDirectories(directory.resolve("transfer"));
+        java.nio.file.Files.createDirectories(parent.resolve("child"));
+        java.nio.file.Files.writeString(parent.resolve("one.md"), "[two](two.md)");
+        java.nio.file.Files.writeString(parent.resolve("two.md"), "[one](one.md)");
+        String url = "/api/library/transfer";
+        var input = new java.util.HashMap<String,Object>();
+        input.put("source", "transfer/one.md");
+        input.put("destination","transfer/child/");
+        input.put("copy",false);
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(input))).andExpect(status().isOk());
+        assertThat(java.nio.file.Files.readString(parent.resolve("child/one.md"))).contains("(../two.md)");
+        assertThat(java.nio.file.Files.readString(parent.resolve("two.md"))).contains("(child/one.md)");
+        input.put("copy",true);
+        input.put("source","transfer/");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(input))).andExpect(status().isBadRequest());
+        input.put("destination","/");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(input))).andExpect(status().isOk())
+                .andExpect(content().string("transfer 2/"));
+        assertThat(directory.resolve("transfer 2/child/one.md")).exists();
+        assertThat(parent.resolve("child/one.md")).exists();
+    }
+
+    @Test
     void renamePrivateFiles(@Autowired MockMvc mvc) throws Exception {
         long id = admin();
         var session = new MockHttpSession();

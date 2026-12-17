@@ -98,6 +98,42 @@ class PrivateDraftController {
         return parent;
     }
 
+    record Transfer(String source, String destination, boolean copy) {}
+
+    @PostMapping("/api/library/transfer")
+    @Access(roles = {ADMIN, AUTHOR})
+    public synchronized String transfer(@RequestAttribute("currentAccount") AccountService.Account user,
+                                        @RequestBody Transfer input) throws IOException {
+        String source = input.source();
+        String destination = "/".equals(input.destination()) ? "" : input.destination();
+        if (source == null || source.startsWith("/") || destination == null
+                || (!destination.isEmpty() && !destination.endsWith("/"))) throw new ResponseStatusException(BAD_REQUEST);
+        boolean folder = source.endsWith("/");
+        String relative = folder ? source.substring(0, source.length() - 1) : source;
+        int start = relative.lastIndexOf('/') + 1;
+        String name = relative.substring(start);
+        validate(name);
+        if (!folder && !name.toLowerCase(java.util.Locale.ROOT).endsWith(".md"))
+            throw new ResponseStatusException(BAD_REQUEST);
+        Path root = resolveFolder(user, "");
+        Path from = resolveFolder(user, relative.substring(0, start)).resolve(name);
+        Path parent = resolveFolder(user, destination);
+        if (!(folder ? Files.isDirectory(from, LinkOption.NOFOLLOW_LINKS)
+                : Files.isRegularFile(from, LinkOption.NOFOLLOW_LINKS)) || !from.toRealPath().equals(from))
+            throw new ResponseStatusException(NOT_FOUND);
+        if (parent.startsWith(from)) throw new ResponseStatusException(BAD_REQUEST);
+        Path to = parent.resolve(name);
+        if (input.copy()) {
+            String stem = folder ? name : name.substring(0, name.length() - 3);
+            for (int i = 2; Files.exists(to, LinkOption.NOFOLLOW_LINKS); i++)
+                to = parent.resolve(stem + " " + i + (folder ? "" : ".md"));
+        } else if (Files.exists(to, LinkOption.NOFOLLOW_LINKS)) {
+            throw new ResponseStatusException(CONFLICT);
+        }
+        rename.transfer(user, root, from, to, input.copy());
+        return destination + to.getFileName() + (folder ? "/" : "");
+    }
+
     record Rename(String source, String name) {}
 
     @PostMapping("/api/library/rename")
