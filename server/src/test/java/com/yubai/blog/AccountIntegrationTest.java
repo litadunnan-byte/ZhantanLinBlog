@@ -134,6 +134,29 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void reopenPrivateNote(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var file = directory.resolve("edit.md");
+        String endpoint = "/api/library/edit";
+        String input = mapper.writeValueAsString(java.util.Map.of("source", "edit.md"));
+        java.nio.file.Files.writeString(file, "---\nvisibility: public\n---\npublic");
+        mvc.perform(post(endpoint).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(input)).andExpect(status().isForbidden());
+        java.nio.file.Files.writeString(file, "---\ntitle: Original\ncustom: [x, y] # keep\nvisibility: private\n---\nbody");
+        var result = mvc.perform(post(endpoint).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(input)).andExpect(status().isOk()).andExpect(jsonPath("$.body").value("body")).andReturn();
+        String revision = mapper.readTree(result.getResponse().getContentAsByteArray()).get("revision").asText();
+        mvc.perform(post("/api/library/drafts").session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(java.util.Map.of("title","Revised","body","new body","revision",revision))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.source").value("edit.md"));
+        assertThat(java.nio.file.Files.readString(file)).contains("custom: [x, y] # keep", "Revised", "new body");
+    }
+
+    @Test
     void privateDraftSaves(@Autowired MockMvc mvc) throws Exception {
         long id = admin();
         var session = new MockHttpSession();

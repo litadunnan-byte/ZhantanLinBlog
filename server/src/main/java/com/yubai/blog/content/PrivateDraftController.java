@@ -22,8 +22,10 @@ import static org.springframework.http.HttpStatus.*;
 class PrivateDraftController {
     private final ContentProperties properties;
     private final ObjectMapper json;
+    private final MarkdownParser parser;
 
-    PrivateDraftController(ContentProperties properties, ObjectMapper json) {
+    PrivateDraftController(ContentProperties properties, ObjectMapper json, MarkdownParser parser) {
+        this.parser = parser;
         this.properties = properties;
         this.json = json;
     }
@@ -96,7 +98,46 @@ class PrivateDraftController {
 
     record Draft(String title, String folder, String body, String revision) {}
     record Saved(String source, String revision) {}
-    private record Edit(long user, Path file, String header, byte[] digest) {}
+    private record Edit(long user, Path file, String header, String title, byte[] digest) {}
+    record OpenRequest(String source) {}
+    record Opened(String title, String body, String revision) {}
+
+    @PostMapping("/api/library/edit")
+    @Access(roles = {ADMIN, AUTHOR})
+    public Opened open(@RequestAttribute("currentAccount") AccountService.Account user,
+                       @RequestBody OpenRequest input, HttpSession session) throws IOException {
+        String source = input.source();
+        if (source == null || source.startsWith("/") || !source.toLowerCase(java.util.Locale.ROOT).endsWith(".md"))
+            throw new ResponseStatusException(BAD_REQUEST);
+        int start = source.lastIndexOf('/') + 1;
+        String filename = source.substring(start);
+        validate(filename);
+        Path file = resolveFolder(user, source.substring(0, start)).resolve(filename);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new ResponseStatusException(NOT_FOUND);
+        String raw = Files.readString(file);
+        var doc = parser.parse(raw, filename, LocalDate.now(), source);
+        if (doc.post().visibility() != Visibility.PRIVATE) throw new ResponseStatusException(FORBIDDEN);
+        String normalized = raw.replaceFirst("^\uFEFF", "").replace("\r\n", "\n").replace('\r', '\n');
+        String header = normalized.substring(0, normalized.length() - doc.body().length());
+        String revision = UUID.randomUUID().toString();
+        session.setAttribute("edit-" + revision, new Edit(user.id(), file, header, doc.post().title(),
+                digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        return new Opened(doc.post().title(), doc.body(), revision);
+    }
+
+    private String header(Edit previous, String title) throws IOException {
+        String line = "title: " + json.writeValueAsString(title);
+        if (previous == null) return "---\n" + line + "\nslug: " + UUID.randomUUID()
+                + "\ndate: " + LocalDate.now() + "\nvisibility: private\n---\n\n";
+        String original = previous.header();
+        if (original.isEmpty()) return "---\n" + line + "\nvisibility: private\n---\n\n";
+        if (!original.endsWith("\n")) original += "\n";
+        if (previous.title().equals(title)) return original;
+        var match = java.util.regex.Pattern.compile("(?m)^title:[ \\t]*(.*)$").matcher(original);
+        if (!match.find()) return "---\n" + line + "\n" + original.substring(4);
+        if (match.group(1).matches("[|>].*")) throw new ResponseStatusException(BAD_REQUEST);
+        return original.substring(0, match.start()) + line + original.substring(match.end());
+    }
 
     @PostMapping("/api/library/drafts")
     @Access(roles = {ADMIN, AUTHOR})
@@ -124,10 +165,12 @@ class PrivateDraftController {
                 }
                 previous = edit;
             }
-            String header = previous == null ? "\nslug: " + UUID.randomUUID()
-                    + "\ndate: " + LocalDate.now() + "\nvisibility: private\n---\n\n" : previous.header();
-            byte[] bytes = ("---\ntitle: " + json.writeValueAsString(title) + header
-                    + (draft.body() == null ? "" : draft.body())).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            String header = header(previous, title);
+            String raw = header + (draft.body() == null ? "" : draft.body());
+            var parsed = parser.parse(raw, name + ".md", LocalDate.now(), source);
+            if (parsed.post().visibility() != Visibility.PRIVATE || !title.equals(parsed.post().title()))
+                throw new ResponseStatusException(BAD_REQUEST);
+            byte[] bytes = raw.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             Path file;
             if (previous == null) {
                 file = parent.resolve(name + ".md");
@@ -151,7 +194,7 @@ class PrivateDraftController {
                 session.removeAttribute("edit-" + revision);
             }
             String next = UUID.randomUUID().toString();
-            session.setAttribute("edit-" + next, new Edit(user.id(), file, header, digest(bytes)));
+            session.setAttribute("edit-" + next, new Edit(user.id(), file, header, title, digest(bytes)));
             return new Saved(folder + file.getFileName(), next);
         } catch (FileAlreadyExistsException ex) {
             throw new ResponseStatusException(CONFLICT);

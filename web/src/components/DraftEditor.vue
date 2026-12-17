@@ -1,20 +1,23 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { Lock, Save } from 'lucide-vue-next'
+import LiveMarkdown from './LiveMarkdown.vue'
+import NotePreview from './NotePreview.vue'
+import { Lock, Save, Star, BookOpen, PenLine } from 'lucide-vue-next'
 
-const props = defineProps<{ folder: string, active: boolean }>()
-const emit = defineEmits<{ finish: [source: string], saved: [source: string, title: string, body: string], label: [title: string], changed: [dirty: boolean] }>()
+const props = defineProps<{ folder: string, active: boolean, initial?: { title: string, source: string, body: string, revision: string }, favorite: boolean, saving: boolean, position?: number }>()
+const emit = defineEmits<{ favorite: [], position: [value: number], finish: [source: string], saved: [source: string, title: string, body: string], label: [title: string], changed: [dirty: boolean] }>()
 const titleField = ref<HTMLInputElement>()
-const textField = ref<HTMLTextAreaElement>()
-const title = ref('')
-const body = ref('')
-const source = ref('')
+const textField = ref<InstanceType<typeof LiveMarkdown>>()
+const reading = ref(false)
+const title = ref(props.initial?.title ?? '')
+const body = ref(props.initial?.body ?? '')
+const source = ref(props.initial?.source ?? '')
 const dirty = ref(false)
 const pending = ref(false)
 const leaving = ref(false)
 const conflict = ref(false)
 const error = ref('')
-let revision: string | undefined
+let revision = props.initial?.revision
 let timer: number | undefined
 let writing: Promise<void> | undefined
 
@@ -95,7 +98,7 @@ function warn(event: BeforeUnloadEvent) {
   }
 }
 onMounted(() => {
-  titleField.value?.focus()
+  if (!props.initial) titleField.value?.focus()
   window.addEventListener('keydown', shortcut)
   window.addEventListener('beforeunload', warn)
 })
@@ -111,6 +114,12 @@ onUnmounted(() => {
     <header>
       <span>{{ source || (folder === '/' ? '根目录' : folder) }}</span>
       <small><Lock />私人</small>
+      <button v-if="source" :disabled="saving" :aria-pressed="favorite" :title="favorite ? '取消收藏' : '收藏'" @click="emit('favorite')">
+        <Star :fill="favorite ? 'currentColor' : 'none'" />
+      </button>
+      <button @click="reading = !reading">
+        <PenLine v-if="reading" /><BookOpen v-else />{{ reading ? '编辑' : '阅读' }}
+      </button>
       <button v-if="conflict" @click="copy">另存副本</button>
       <button v-else :disabled="pending || !dirty" title="保存 (Ctrl+S)" @click="save">
         <Save />{{ pending ? '保存中…' : dirty || !source ? '保存' : '已保存' }}
@@ -119,11 +128,15 @@ onUnmounted(() => {
     <p v-if="error" role="alert">{{ error }}
       <button @click="emit('finish', source)">放弃未保存的修改</button>
     </p>
-    <div class="page">
+    <div v-show="reading" class="page preview">
+      <h1>{{ title || '未命名' }}</h1>
+      <NotePreview v-if="reading" :body="body" />
+    </div>
+    <div v-show="!reading" class="page">
       <input ref="titleField" v-model="title" :readonly="leaving" placeholder="未命名" aria-label="笔记标题"
         maxlength="255" @keydown.enter="enterBody" />
-      <textarea ref="textField" v-model="body" :readonly="leaving" aria-label="Markdown 正文"
-        placeholder="开始写作…" spellcheck="false" />
+      <LiveMarkdown ref="textField" v-model="body" :readonly="leaving" :position="position"
+        @position="emit('position', $event)" />
     </div>
     <footer>{{ body.length }} 字符</footer>
   </div>
@@ -140,9 +153,10 @@ button { color: inherit; cursor: pointer; padding: 9px; background: none; border
 button:hover { background: var(--surface); }
 button:disabled { cursor: default; color: var(--muted); }
 .page { width: min(820px, 88%); margin: 0 auto; padding-top: clamp(20px, 4vh, 48px); flex: 1; display: flex; flex-direction: column; min-height: 0; }
-input, textarea { width: 100%; color: inherit; background: transparent; border: 0; padding: 0; outline: none; caret-color: var(--accent); }
+.preview { display: block; overflow: auto; overflow-wrap: anywhere; }
+.preview h1 { font: 700 32px/1.5 var(--serif); }
+input { width: 100%; color: inherit; background: transparent; border: 0; padding: 0; outline: none; caret-color: var(--accent); }
 input { font: 700 34px/1.5 var(--serif); margin-bottom: 20px; }
-textarea { resize: none; flex: 1; font: 17px/1.95 var(--sans); padding-bottom: 12vh; }
 footer { color: var(--muted); padding: 10px 24px; font-size: 12px; text-align: right; }
 p { margin: 0; padding: 6px 18px; background: var(--surface); }
 </style>

@@ -2,6 +2,7 @@
 import { computed, nextTick, watch, onMounted, onUnmounted, ref } from 'vue'
 import { History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, FolderPlus, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { buildTree as categoryTree, categoryPath, includesCategory, type Branch as Category } from '../lib/catalog'
+import NotePreview from './NotePreview.vue'
 import DraftEditor from './DraftEditor.vue'
 import { owner } from '../lib/profile'
 
@@ -365,13 +366,37 @@ async function load() {
     busy.value = false
   }
 }
-type DraftTab = { id: number, path: string, folder: string, title: string, dirty: boolean }
+type Existing = { title: string, body: string, revision: string, source: string }
+type DraftTab = { initial?: Existing, id: number, path: string, folder: string, title: string, dirty: boolean }
 const drafts = ref<DraftTab[]>([])
 const editors = new Map<number, InstanceType<typeof DraftEditor>>()
 let nextDraft = 0
 function draftFor(path: string) {
   return drafts.value.find(d => d.path === path)
 }
+const editError = ref('')
+const opening = ref('')
+watch([selected, active], async ([path, note], _, cleanup) => {
+  editError.value = opening.value = ''
+  if (!note || note.visibility !== 'PRIVATE' || draftFor(path) || matchMedia('(pointer: coarse), (hover: none)').matches) return
+  const request = new AbortController()
+  cleanup(() => request.abort())
+  opening.value = path
+  try {
+    const response = await fetch('/api/library/edit', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify({ source: path }), signal: request.signal,
+    })
+    if (!response.ok) throw new Error()
+    const initial: Existing = { ...await response.json(), source: path }
+    if (request.signal.aborted || draftFor(path)) return
+    drafts.value.push({ id: ++nextDraft, path, folder: directory(note), title: initial.title, dirty: false, initial })
+  } catch {
+    if (!request.signal.aborted) editError.value = '无法打开编辑器，请刷新文件后重试。'
+  } finally {
+    if (!request.signal.aborted) opening.value = ''
+  }
+})
 function startDraft(path: string) {
   newMenu.value = ''
   const id = ++nextDraft
@@ -396,7 +421,7 @@ async function savedDraft(draft: DraftTab, source: string, title: string, body: 
     updated: now.toLocaleDateString('sv-SE'), modifiedAt: now.getTime(), excerpt: body.slice(0, 120) }
   const index = notes.value.findIndex(item => item.source === source)
   if (index < 0) notes.value.unshift(note)
-  else notes.value[index] = note
+  else notes.value[index] = { ...notes.value[index], title, body, modifiedAt: now.getTime() }
   if (previous !== source) {
     draft.path = source
     tabs.value = tabs.value.map(path => path === previous ? source : path)
@@ -556,11 +581,14 @@ onUnmounted(() => {
         </div>
         <DraftEditor v-for="draft in drafts" :key="draft.id" v-show="selected === draft.path"
           :ref="el => el ? editors.set(draft.id, el as InstanceType<typeof DraftEditor>) : editors.delete(draft.id)"
-          :active="selected === draft.path" :folder="draft.folder"
+          :active="selected === draft.path" :folder="draft.folder" :initial="draft.initial"
+          :position="positions.get(draft.path)" @position="positions.set(draft.path, $event)"
+          :favorite="favorites.has(draft.path)" :saving="saving" @favorite="toggleFavorite(draft.path)"
           @label="draft.title = $event" @changed="draft.dirty = $event"
           @saved="(source, title, body) => savedDraft(draft, source, title, body)"
           @finish="removeDraft(draft)" />
-      <article v-if="active && !draftFor(selected)" ref="reader" :key="active.source" @scroll="remember">
+      <p v-if="opening">正在打开笔记…</p>
+      <article v-else-if="active && !draftFor(selected)" ref="reader" :key="active.source" @scroll="remember">
         <div>
           <aside>
             <small>{{ active.source }} · 只读</small>
@@ -570,7 +598,8 @@ onUnmounted(() => {
             </button>
           </aside>
           <h1>{{ active.title }}</h1>
-          <pre>{{ active.body }}</pre>
+          <p v-if="editError" role="alert">{{ editError }}</p>
+          <NotePreview :body="active.body" />
         </div>
       </article>
       <article v-else-if="!draftFor(selected)"><p>{{ busy ? '正在读取…' : failed ? '读取失败，请刷新重试' : '从列表选择文章开始阅读' }}</p></article>
@@ -662,7 +691,7 @@ article { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .marked { width: 14px; height: 14px; color: var(--accent); fill: currentColor; vertical-align: -2px; margin-right: 5px; }
 aside { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 aside button { flex: none; font-size: 13px; }
-article div { max-width: 820px; margin: auto; padding: 5% 6%; }
+article > div { max-width: 820px; margin: auto; padding: 5% 6%; }
 h1 { font: 700 30px/1.45 var(--serif); margin: 14px 0 28px; }
 pre { white-space: pre-wrap; font: 16px/1.95 var(--sans); }
 @media(max-width:900px) {
