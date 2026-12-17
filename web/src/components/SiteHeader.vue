@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 'vue'
-import { CircleUserRound, LogOut, Library, PenLine, Settings, Menu, Search, X } from 'lucide-vue-next'
+import { CircleUserRound, LogOut, Library, Settings, Menu, Search, X } from 'lucide-vue-next'
 import { modes, mode, system, syncTheme, selectMode } from '../lib/theme'
 import { useSession } from '../lib/session'
 import { owner } from '../lib/profile'
@@ -94,7 +94,7 @@ onBeforeUnmount(() => {
           <template v-if="account">
             <p>{{ account.role === 'ADMIN' ? '站长' : account.reviewRequired ? '投稿作者 · 发布需审核' : '投稿作者 · 可直接发布' }}</p>
             <a href="/workspace"><Library />{{ account.role === 'ADMIN' ? '知识库' : '创作中心' }}</a>
-            <button class="desktop" disabled><PenLine />{{ account.role === 'ADMIN' ? '新建笔记' : '新建稿件' }}<small>未开放</small></button>
+
             <button class="desktop" disabled><Settings />{{ account.role === 'ADMIN' ? '站点设置' : '个人设置' }}<small>未开放</small></button>
             <button :disabled="pending" @click="signOut"><LogOut />退出登录</button>
             <p v-if="logoutError" role="alert">退出失败，请重试。</p>

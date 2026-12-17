@@ -2,6 +2,7 @@
 import { computed, watch, onMounted, onUnmounted, ref } from 'vue'
 import { History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { buildTree as categoryTree, categoryPath, includesCategory, type Branch as Category } from '../lib/catalog'
+import DraftEditor from './DraftEditor.vue'
 import { owner } from '../lib/profile'
 
 const props = defineProps<{ accountId: number, admin: boolean, review: boolean, name: string, pending: boolean, error: string }>()
@@ -298,6 +299,17 @@ async function load() {
     busy.value = false
   }
 }
+const writing = ref('')
+async function finishDraft(source: string) {
+  writing.value = ''
+  if (!source) return
+  await load()
+  const note = bySource.value.get(source)
+  if (note) {
+    filter('', directory(note))
+    open(note)
+  }
+}
 const profile = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
 const expanded = ref(false)
@@ -320,7 +332,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="library">
+  <DraftEditor v-if="writing" :folder="writing" @finish="finishDraft" />
+  <div v-show="!writing" class="library">
     <header>
       <button title="导航" :aria-pressed="nav && !focus" @click="nav = focus || !nav; focus = false"><PanelLeft /></button>
       <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
@@ -336,7 +349,7 @@ onUnmounted(() => {
           <b>{{ name }}</b>
           <small>{{ admin ? '站长' : review ? '投稿作者 · 发布需审核' : '投稿作者 · 可直接发布' }}</small>
           <a href="/"><ArrowLeft />返回博客</a>
-          <button class="desktop" disabled><PenLine />{{ admin ? '新建笔记' : '新建稿件' }}<small>未开放</small></button>
+
           <button class="desktop" disabled><Settings />{{ admin ? '站点设置' : '个人设置' }}<small>未开放</small></button>
           <button :disabled="pending" @click="$emit('logout')"><LogOut />退出登录</button>
           <p v-if="error" role="alert">{{ error }}</p>
@@ -391,6 +404,8 @@ onUnmounted(() => {
               @click="treeMode ? toggle(node.path) : filter('', node.path)">
               <Folder /><span>{{ node.name }}</span>
             </button>
+            <button class="add-note" :title="'在' + node.name + '中新建私人笔记'"
+              :aria-label="'在' + node.name + '中新建私人笔记'" @click="writing = node.path">+</button>
           </template>
         </div>
       </nav>
@@ -477,6 +492,9 @@ section .facet-clear { display: flex; justify-content: space-between; padding: 7
 .tree-heading h2 { margin: 0 9px; }
 .tree-heading button { width: auto; font-size: 12px; padding: 6px; }
 .entry button { min-width: 0; padding: 7px 4px; gap: 5px; }
+.entry .add-note { flex: 0 0 28px; justify-content: center; font-size: 20px; line-height: 1; color: var(--muted); }
+.entry .add-note:hover { background: var(--accent-soft); color: var(--accent); }
+@media (pointer: coarse), (hover: none) { .entry .add-note { display: none; } }
 .entry span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .entry .toggle, .entry i { flex: 0 0 24px; }
 .toggle[aria-expanded=true] svg { transform: rotate(90deg); }

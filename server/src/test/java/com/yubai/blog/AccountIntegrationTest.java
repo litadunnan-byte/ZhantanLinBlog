@@ -134,6 +134,41 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void privateDraftSaves(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var values = new java.util.HashMap<String, String>();
+        values.put("title", "New");
+        values.put("body", "---\nvisibility: public\n---\nsecret");
+        var parent = java.nio.file.Files.createDirectories(directory.resolve("sub"));
+        String url = "/api/library/drafts";
+        values.put("folder", "../");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(values))).andExpect(status().isBadRequest());
+        values.put("folder", "sub/");
+        for (int i = 0; i < 3; i++) {
+            var response = mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                    .content(mapper.writeValueAsString(values))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.source").value(i == 0 ? "sub/New.md" : "sub/New 2.md")).andReturn();
+            if (i > 0) {
+                values.put("revision", mapper.readTree(response.getResponse().getContentAsByteArray()).get("revision").asText());
+                values.put("title", "Changed");
+            }
+        }
+        var file = parent.resolve("New 2.md");
+        assertThat(java.nio.file.Files.readString(file)).contains("Changed", "visibility: private");
+        mvc.perform(get("/api/posts/search/index")).andExpect(content().string(org.hamcrest.Matchers.not(
+                org.hamcrest.Matchers.containsString("secret"))));
+        java.nio.file.Files.writeString(file, "external");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(values))).andExpect(status().isConflict());
+        assertThat(java.nio.file.Files.readString(file)).isEqualTo("external");
+    }
+
+    @Test
     void authorLifecycle() {
         long admin = admin();
         var author = accounts.createAuthor(admin, login, "作者", password, true);
