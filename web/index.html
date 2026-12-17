@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="米诺瓦尔的法师塔：一个以本地 Markdown 为内容源的博客与笔记站点。" />
+    <link rel="icon" href="data:," />
+    <title>米诺瓦尔的法师塔 · 博客与笔记</title>
+    <script>
+      // 在样式加载前确定主题，避免刷新时闪白
+      let mode = 'system'
+      try {
+        const saved = localStorage.getItem('minovale-theme') ?? localStorage.getItem('yubai-theme')
+        if (saved === 'light' || saved === 'dark') mode = saved
+      } catch {
+        // 禁用存储时跟随系统
+      }
+      const dark = matchMedia('(prefers-color-scheme: dark)').matches
+      const root = document.documentElement
+      root.dataset.mode = mode
+      root.dataset.theme = mode === 'system' ? (dark ? 'dark' : 'light') : mode
+    </script>
+  </head>
+  <body id="top">
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

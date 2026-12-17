@@ -1,0 +1,309 @@
+package com.yubai.blog;
+
+import com.yubai.blog.account.AccountService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("mysql")
+@EnabledIfSystemProperty(named = "blog.mysql.test", matches = "true")
+@Transactional
+class AccountIntegrationTest {
+    @org.junit.jupiter.api.io.TempDir
+    static java.nio.file.Path directory;
+
+    @org.springframework.test.context.DynamicPropertySource
+    static void contentDirectory(org.springframework.test.context.DynamicPropertyRegistry properties) {
+        properties.add("blog.content-dir", () -> directory.toString());
+    }
+
+    @Autowired AccountService accounts;
+    @Autowired JdbcTemplate db;
+
+    private final String login = "test-" + UUID.randomUUID();
+    private final String password = UUID.randomUUID().toString();
+
+    private long admin() {
+        return db.queryForList("SELECT user_id FROM user_roles WHERE role_code = 'ADMIN'", Long.class)
+                .stream().findFirst().orElseGet(() ->
+                        accounts.initializeAdmin("admin-" + login, "测试站长", password).id());
+    }
+
+    @Test
+    void loginAndLogout(@Autowired MockMvc mvc) throws Exception {
+        long operator = admin();
+        var author = accounts.createAuthor(operator, login, "示例作者", password, true);
+        String body = """
+                {"username":"%s","password":"%s","remember":true}
+                """.formatted(login, password);
+        mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/auth/login").header("X-Blog-Request", "1")
+                        .contentType("application/json").content(body.replace(password, "incorrect")))
+                .andExpect(status().isUnauthorized());
+        var result = mvc.perform(post("/api/auth/login").header("X-Blog-Request", "1")
+                        .contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.nickname").value("示例作者"))
+                .andExpect(jsonPath("$.role").value("AUTHOR")).andExpect(jsonPath("$.username").doesNotExist())
+                .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Max-Age=604800")))
+                .andReturn();
+        var session = (MockHttpSession) result.getRequest().getSession(false);
+        mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isOk());
+        mvc.perform(post("/api/auth/logout").session(session).header("X-Blog-Request", "1"))
+                .andExpect(status().isNoContent());
+        assertThat(session.isInvalid()).isTrue();
+        accounts.configureAuthor(operator, author.id(), false, true);
+        mvc.perform(post("/api/auth/login").header("X-Blog-Request", "1")
+                        .contentType("application/json").content(body))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void permissionsFollowAccountChanges(@Autowired MockMvc mvc) throws Exception {
+        long operator = admin();
+        var author = accounts.createAuthor(operator, login, "Author", password, true);
+        mvc.perform(get("/api/admin/accounts")).andExpect(status().isUnauthorized());
+        var adminSession = new MockHttpSession();
+        adminSession.setAttribute("accountId", operator);
+        adminSession.setAttribute("version", accounts.activeAccount(operator).orElseThrow().sessionVersion());
+        mvc.perform(get("/api/admin/accounts").session(adminSession))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$[0].id").exists()).andExpect(jsonPath("$[0].username").doesNotExist());
+        var result = mvc.perform(post("/api/auth/login").header("X-Blog-Request", "1")
+                        .contentType("application/json").content("""
+                        {"username":"%s","password":"%s"}
+                        """.formatted(login, password)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reviewRequired").value(true)).andReturn();
+        var session = (MockHttpSession) result.getRequest().getSession(false);
+        mvc.perform(get("/api/library")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/library").session(session)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/library").session(adminSession)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store")).andExpect(jsonPath("$").isArray());
+        mvc.perform(get("/api/library/activity")).andExpect(status().isUnauthorized());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var own = java.nio.file.Files.createDirectories(directory.resolve(".authors/" + author.id()));
+        java.nio.file.Files.writeString(directory.resolve("admin.md"), "# Admin");
+        var draft = java.nio.file.Files.writeString(own.resolve("draft.md"), "---\nupdated: 2020-01-01\ncategory: Notes/Sub\ntags: [Test]\n---\n# Author");
+        long edited = 1760000000123L;
+        java.nio.file.Files.setLastModifiedTime(draft, java.nio.file.attribute.FileTime.fromMillis(edited));
+        mvc.perform(get("/api/library/mine").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].category").value("Notes/Sub"))
+                .andExpect(jsonPath("$[0].tags[0]").value("Test"))
+                .andExpect(jsonPath("$[0].modifiedAt").value(edited))
+                .andExpect(jsonPath("$[0].source").value("draft.md")).andExpect(jsonPath("$[1]").doesNotExist());
+        String source = "admin.md";
+        String action = mapper.writeValueAsString(java.util.Map.of("source", source, "favorite", true));
+        mvc.perform(post("/api/library/activity").session(session).header("X-Blog-Request", "1")
+                .contentType("application/json").content(action)).andExpect(status().isNotFound());
+        mvc.perform(post("/api/library/activity").session(adminSession).header("X-Blog-Request", "1")
+                .contentType("application/json").content(action)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.favorites").value(org.hamcrest.Matchers.hasItem(source)));
+        mvc.perform(post("/api/library/activity").session(adminSession).header("X-Blog-Request", "1")
+                .contentType("application/json").content(mapper.writeValueAsString(java.util.Map.of("source", source))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.recent[0]").value(source));
+        mvc.perform(get("/api/library/activity").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.favorites").isEmpty()).andExpect(jsonPath("$.recent").isEmpty());
+        mvc.perform(post("/api/library/activity").session(adminSession).header("X-Blog-Request", "1")
+                .contentType("application/json").content(mapper.writeValueAsString(java.util.Map.of("source", source, "favorite", false))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.favorites").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(source))));
+        mvc.perform(post("/api/library/activity").session(session).header("X-Blog-Request", "1")
+                .contentType("application/json").content(action.replace("admin.md", "draft.md")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.favorites[0]").value("draft.md"));
+        mvc.perform(get("/api/admin/accounts").session(session)).andExpect(status().isForbidden());
+        accounts.configureAuthor(operator, author.id(), true, false);
+        mvc.perform(get("/api/auth/me").session(session)).andExpect(jsonPath("$.reviewRequired").value(false));
+        accounts.configureAuthor(operator, author.id(), false, true);
+        accounts.configureAuthor(operator, author.id(), true, true);
+        mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isUnauthorized());
+        assertThat(session.isInvalid()).isTrue();
+    }
+
+    @Test
+    void transferPrivateNotes(@Autowired MockMvc mvc) throws Exception {
+        var session = new MockHttpSession();
+        long id = admin();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var parent = java.nio.file.Files.createDirectories(directory.resolve("transfer"));
+        java.nio.file.Files.createDirectories(parent.resolve("child"));
+        java.nio.file.Files.writeString(parent.resolve("one.md"), "[two](two.md)");
+        java.nio.file.Files.writeString(parent.resolve("two.md"), "[one](one.md)");
+        String url = "/api/library/transfer";
+        var input = new java.util.HashMap<String,Object>();
+        input.put("source", "transfer/one.md");
+        input.put("destination","transfer/child/");
+        input.put("copy",false);
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(input))).andExpect(status().isOk());
+        assertThat(java.nio.file.Files.readString(parent.resolve("child/one.md"))).contains("(../two.md)");
+        assertThat(java.nio.file.Files.readString(parent.resolve("two.md"))).contains("(child/one.md)");
+        input.put("copy",true);
+        input.put("source","transfer/");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(input))).andExpect(status().isBadRequest());
+        input.put("destination","/");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(input))).andExpect(status().isOk())
+                .andExpect(content().string("transfer 2/"));
+        assertThat(directory.resolve("transfer 2/child/one.md")).exists();
+        assertThat(parent.resolve("child/one.md")).exists();
+    }
+
+    @Test
+    void renamePrivateFiles(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var parent = java.nio.file.Files.createDirectories(directory.resolve("rename"));
+        java.nio.file.Files.writeString(parent.resolve("first.md"), "body");
+        var ref = java.nio.file.Files.writeString(directory.resolve("ref.md"), "[[rename/first]] [link](rename/first.md)");
+        mvc.perform(post("/api/library/activity").session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(java.util.Map.of("source","rename/first.md","favorite",true))))
+                .andExpect(status().isOk());
+        String url = "/api/library/rename";
+        var input = java.util.Map.of("source","rename/first.md","name","second");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(input))).andExpect(status().isOk());
+        assertThat(java.nio.file.Files.readString(parent.resolve("second.md"))).contains("title: \"first\"");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(java.util.Map.of("source","rename/","name","renamed"))))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/library/activity").session(session))
+                .andExpect(jsonPath("$.favorites").value(org.hamcrest.Matchers.hasItem("renamed/second.md")));
+        assertThat(java.nio.file.Files.readString(ref)).contains("[[renamed/second]]", "(renamed/second.md)");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(java.util.Map.of("source","renamed/","name","../bad"))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void reopenPrivateNote(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var file = directory.resolve("edit.md");
+        String endpoint = "/api/library/edit";
+        String input = mapper.writeValueAsString(java.util.Map.of("source", "edit.md"));
+        java.nio.file.Files.writeString(file, "---\nvisibility: public\n---\npublic");
+        mvc.perform(post(endpoint).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(input)).andExpect(status().isForbidden());
+        java.nio.file.Files.writeString(file, "---\ntitle: Original\ncustom: [x, y] # keep\nvisibility: private\n---\nbody");
+        var result = mvc.perform(post(endpoint).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(input)).andExpect(status().isOk()).andExpect(jsonPath("$.body").value("body")).andReturn();
+        String revision = mapper.readTree(result.getResponse().getContentAsByteArray()).get("revision").asText();
+        mvc.perform(post("/api/library/drafts").session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(java.util.Map.of("title","Revised","body","new body","revision",revision))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.source").value("edit.md"));
+        assertThat(java.nio.file.Files.readString(file)).contains("custom: [x, y] # keep", "Revised", "new body");
+    }
+
+    @Test
+    void privateDraftSaves(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var values = new java.util.HashMap<String, String>();
+        values.put("title", "New");
+        values.put("body", "---\nvisibility: public\n---\nsecret");
+        String folders = "/api/library/folders";
+        String child = mapper.writeValueAsString(java.util.Map.of("parent", "/", "name", "sub"));
+        mvc.perform(get(folders)).andExpect(status().isUnauthorized());
+        mvc.perform(post(folders).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(child.replace("sub", "../bad"))).andExpect(status().isBadRequest());
+        mvc.perform(post(folders).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(child)).andExpect(status().isCreated()).andExpect(content().string("sub/"));
+        mvc.perform(post(folders).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(child)).andExpect(status().isConflict());
+        mvc.perform(get(folders).session(session)).andExpect(jsonPath("$").value(org.hamcrest.Matchers.hasItem("sub/")))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(".authors"))));
+        var parent = directory.resolve("sub");
+        String url = "/api/library/drafts";
+        values.put("folder", "../");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(values))).andExpect(status().isBadRequest());
+        values.put("folder", "sub/");
+        for (int i = 0; i < 3; i++) {
+            var response = mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                    .content(mapper.writeValueAsString(values))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.source").value(i == 0 ? "sub/New.md" : "sub/New 2.md")).andReturn();
+            if (i > 0) {
+                values.put("revision", mapper.readTree(response.getResponse().getContentAsByteArray()).get("revision").asText());
+                values.put("title", "Changed");
+            }
+        }
+        var file = parent.resolve("New 2.md");
+        assertThat(java.nio.file.Files.readString(file)).contains("Changed", "visibility: private");
+        mvc.perform(get("/api/posts/search/index")).andExpect(content().string(org.hamcrest.Matchers.not(
+                org.hamcrest.Matchers.containsString("secret"))));
+        java.nio.file.Files.writeString(file, "external");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(values))).andExpect(status().isConflict());
+        assertThat(java.nio.file.Files.readString(file)).isEqualTo("external");
+    }
+
+    @Test
+    void authorLifecycle() {
+        long admin = admin();
+        var author = accounts.createAuthor(admin, login, "作者", password, true);
+        assertThat(author.role()).isEqualTo(AccountService.Role.AUTHOR);
+        assertThat(author.reviewRequired()).isTrue();
+        assertThat(accounts.listAccounts(admin)).contains(author);
+        assertThat(accounts.verify(login, password)).contains(author);
+        assertThat(accounts.verify(login, "incorrect")).isEmpty();
+        assertThat(db.queryForObject("SELECT password_hash FROM users WHERE id = ?", String.class, author.id()))
+                .doesNotContain(password);
+        var updated = accounts.updateProfile(author.id(), "新昵称", "测试简介");
+        assertThat(updated.nickname()).isEqualTo("新昵称");
+        assertThat(updated.bio()).isEqualTo("测试简介");
+        accounts.configureAuthor(admin, author.id(), false, true);
+        assertThat(accounts.verify(login, password)).isEmpty();
+        var enabled = accounts.configureAuthor(admin, author.id(), true, false);
+        assertThat(enabled.reviewRequired()).isFalse();
+        assertThat(accounts.verify(login, password)).contains(enabled);
+    }
+
+    @Test
+    void authorCannotManageUsers() {
+        var author = accounts.createAuthor(admin(), login, "作者", password, true);
+        assertThatIllegalStateException().isThrownBy(() -> accounts.listAccounts(author.id()));
+        assertThatIllegalStateException().isThrownBy(() ->
+                accounts.createAuthor(author.id(), "another-" + login, "作者", password, false));
+    }
+
+    @Test
+    void cannotReplaceAdminOrDisableItAsAnAuthor() {
+        long admin = admin();
+        assertThatIllegalArgumentException().isThrownBy(() -> accounts.configureAuthor(admin, admin, false, true));
+        assertThatIllegalStateException().isThrownBy(() -> accounts.initializeAdmin(login, "重复", password));
+    }
+
+    @Test
+    void duplicateUsernameIsRejected() {
+        long admin = admin();
+        accounts.createAuthor(admin, login, "作者", password, true);
+        assertThatThrownBy(() -> accounts.createAuthor(admin, login, "重复", password, true))
+                .isInstanceOf(DuplicateKeyException.class);
+    }
+}

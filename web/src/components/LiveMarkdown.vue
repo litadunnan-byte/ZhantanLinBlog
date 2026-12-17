@@ -1,0 +1,133 @@
+<script setup lang="ts">
+import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { Compartment, EditorState, type Range } from '@codemirror/state'
+import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view'
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
+import { syntaxTree } from '@codemirror/language'
+import { markdown } from '@codemirror/lang-markdown'
+import { GFM } from '@lezer/markdown'
+
+const props = defineProps<{ modelValue: string, readonly: boolean, position?: number }>()
+const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value: number] }>()
+const host = ref<HTMLElement>()
+const lock = new Compartment()
+let editor: EditorView | undefined
+defineExpose({ focus: () => editor?.focus() })
+
+class Marker extends WidgetType {
+  constructor(readonly text: string) { super() }
+  eq(other: Marker) { return other.text === this.text }
+  toDOM() {
+    const span = document.createElement('span')
+    span.textContent = this.text
+    span.className = 'md-marker'
+    return span
+  }
+  ignoreEvent() { return false }
+}
+
+const styles: Record<string, string> = {
+  StrongEmphasis: 'bold', Emphasis: 'italic', Strikethrough: 'strike', InlineCode: 'code', Link: 'link',
+}
+function decorate(view: EditorView) {
+  const { state, viewport } = view
+  const ranges: Range<Decoration>[] = []
+  const selected = (from: number, to: number) => view.hasFocus &&
+    state.selection.ranges.some(r => r.from <= to && r.to >= from)
+  function mark(from: number, to: number, style: string) {
+    if (to > from) ranges.push(Decoration.mark({ class: 'md-' + style }).range(from, to))
+  }
+  function conceal(from: number, to: number, active: boolean) {
+    if (active) mark(from, to, 'syntax')
+    else if (to > from && state.doc.lineAt(from).number === state.doc.lineAt(to).number)
+      ranges.push(Decoration.replace({}).range(from, to))
+  }
+  syntaxTree(state).iterate({
+    from: viewport.from, to: viewport.to,
+    enter({ name, from, to, node }) {
+      const line = state.doc.lineAt(from)
+      const here = selected(line.from, line.to)
+      if (name.startsWith('ATXHeading')) {
+        ranges.push(Decoration.line({ class: 'md-heading md-h' + name.slice(-1) }).range(line.from))
+      } else if (name === 'HeaderMark') {
+        conceal(from, to + (state.sliceDoc(to, to + 1) === ' ' ? 1 : 0), here)
+      } else if (name === 'ListMark' || name === 'QuoteMark' || name === 'TaskMarker') {
+        const symbol = name === 'TaskMarker' ? (state.sliceDoc(from, to) === '[ ]' ? '☐' : '☑')
+          : name === 'QuoteMark' ? '┃'
+          : node.parent?.parent?.name === 'BulletList' ? '•' : ''
+        if (here || !symbol) mark(from, to, 'syntax')
+        else ranges.push(Decoration.replace({ widget: new Marker(symbol) }).range(from, to))
+      } else if (styles[name]) {
+        mark(from, to, styles[name])
+        const active = selected(from, to)
+        if (name === 'Link') {
+          const marks = node.getChildren('LinkMark')
+          if (marks.length >= 2) {
+            conceal(from, marks[0].to, active)
+            conceal(marks[1].from, to, active)
+          }
+        } else {
+          for (let part = node.firstChild; part; part = part.nextSibling) {
+            if (part.name.endsWith('Mark')) conceal(part.from, part.to, active)
+          }
+        }
+      } else if (name === 'FencedCode') {
+        const active = selected(from, to)
+        for (const marker of node.getChildren('CodeMark')) conceal(marker.from, marker.to, active)
+        const info = node.getChild('CodeInfo')
+        if (info) conceal(info.from, info.to, active)
+      } else if (name === 'CodeText') mark(from, to, 'code')
+    },
+  })
+  return Decoration.set(ranges, true)
+}
+const live = ViewPlugin.fromClass(class {
+  decorations: ReturnType<typeof decorate>
+  constructor(view: EditorView) { this.decorations = decorate(view) }
+  update(update: ViewUpdate) {
+    if (update.docChanged || update.selectionSet || update.focusChanged || update.viewportChanged ||
+        syntaxTree(update.startState) !== syntaxTree(update.state)) this.decorations = decorate(update.view)
+  }
+}, { decorations: plugin => plugin.decorations })
+
+onMounted(() => {
+  editor = new EditorView({
+    parent: host.value,
+    doc: props.modelValue,
+    extensions: [
+      markdown({ extensions: GFM }), history(), keymap.of([...historyKeymap, ...defaultKeymap]),
+      live, EditorView.lineWrapping, placeholder('开始写作…'),
+      lock.of(EditorState.readOnly.of(props.readonly)),
+      EditorView.contentAttributes.of({ 'aria-label': 'Markdown 正文', spellcheck: 'false' }),
+      EditorView.updateListener.of(update => {
+        if (update.docChanged) emit('update:modelValue', update.state.doc.toString())
+      }),
+      EditorView.domEventHandlers({ scroll: (_, view) => emit('position', view.scrollDOM.scrollTop) }),
+    ],
+  })
+  editor.scrollDOM.scrollTop = props.position ?? 0
+})
+watch(() => props.readonly, value => editor?.dispatch({ effects: lock.reconfigure(EditorState.readOnly.of(value)) }))
+onBeforeUnmount(() => editor?.destroy())
+</script>
+
+<template><div ref="host" class="live" /></template>
+
+<style scoped>
+.live { flex: 1; min-height: 0; min-width: 0; }
+.live :deep(.cm-editor) { height: 100%; outline: none; }
+.live :deep(.cm-scroller) { overflow: auto; font: 17px/1.95 var(--sans); }
+.live :deep(.cm-content) { padding: 0 0 12vh; caret-color: var(--accent); }
+.live :deep(.cm-line) { padding: 0; }
+.live :deep(.md-heading) { font-weight: 700; font-size: 1.1em; line-height: 1.55; padding: .4em 0; }
+.live :deep(.md-h1) { font-size: 1.75em; }
+.live :deep(.md-h2) { font-size: 1.4em; }
+.live :deep(.md-h3) { font-size: 1.18em; }
+.live :deep(.md-bold) { font-weight: 700; }
+.live :deep(.md-italic) { font-style: italic; }
+.live :deep(.md-strike) { text-decoration: line-through; }
+.live :deep(.md-link) { color: var(--accent); text-decoration: underline; }
+.live :deep(.md-code) { font: .92em var(--mono); background: var(--surface); }
+.live :deep(.md-syntax) { color: var(--muted); font-weight: 400; }
+.live :deep(.md-marker) { color: var(--accent); }
+</style>

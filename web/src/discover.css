@@ -1,0 +1,44 @@
+.discover { max-width: 900px; margin: auto; overflow-wrap: anywhere; }
+.discover.quick { padding: 20px; }
+.discover.quick h1 { font-size: 18px; }
+.lineup, .discover form, .discover nav, .person, .history, .filters {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.lineup { justify-content: space-between; margin-bottom: 22px; }
+.discover h2 { font-size: 19px; margin: 30px 0 10px; }
+.discover :is(small,time) { color: var(--muted); font-size: 13px; font-weight: 400; }
+.discover nav { gap: 28px; border-bottom: 1px solid var(--line); }
+.discover nav a { padding: 10px 0; border-bottom: 2px solid transparent; }
+.discover nav [aria-current] { color: var(--accent-hover); border-color: var(--accent); font-weight: 600; }
+.timeline { position: relative; display: flex; gap: 22px; align-items: baseline; padding: 12px 0 12px 22px; margin-left: 5px; border-left: 1px solid var(--line); }
+.timeline::before { content: ''; position: absolute; top: 21px; left: -4px; width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
+.timeline:hover::before { background: var(--accent); }
+.timeline time { flex: none; font-variant-numeric: tabular-nums; }
+.discover a:hover, .more, .person svg { color: var(--accent-hover); }
+.person { padding: 26px 0; border-bottom: 1px solid var(--line); }
+.person img { width: 48px; height: 48px; border-radius: 50%; }
+.person svg { flex: none; }
+.person h2, .person p { margin: 0; }
+.discover button { background: none; color: var(--accent-hover); padding: 5px; border: 0; cursor: pointer; flex: none; }
+.discover form { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line-strong); }
+.discover form:focus-within { border-color: var(--accent); }
+.discover form input { min-width: 0; flex: 1; font: inherit; background: transparent; border: none; color: inherit; outline: none; }
+.discover p, .filters, .history { color: var(--muted); font-size: 14px; }
+.history, .filters { flex-wrap: wrap; margin: 16px 0; gap: 10px; }
+.history button { max-width: 100%; background: var(--surface); border-radius: 6px; }
+.filters { align-items: end; }
+.filters label { flex: 1; min-width: 130px; }
+.filters select, .filters input { border: 1px solid var(--line); border-radius: 6px; background: var(--surface); width: 100%; height: 38px; display: block; margin-top: 4px; padding: 0 6px; font: inherit; color: var(--ink); }
+.result { display: block; padding: 18px 4px; border-top: 1px solid var(--line); }
+.result p { margin: 4px 0; }
+.quick .result { padding: 12px 4px; }
+.result.current, .result:hover { background: var(--surface); }
+.result mark { background: var(--accent-soft); color: var(--accent-hover); font-weight: 600; }
+.more { display: block; padding-top: 14px; }
+@media (max-width: 600px) {
+  .timeline { gap: 12px; padding-left: 14px; }
+  .discover.quick { padding: 14px; }
+  .filters label { max-width: 100%; }
+}

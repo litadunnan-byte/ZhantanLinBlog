@@ -1,0 +1,884 @@
+<script setup lang="ts">
+import { computed, nextTick, watch, onMounted, onUnmounted, ref } from 'vue'
+import { History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, FolderPlus, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
+import { buildTree as categoryTree, categoryPath, includesCategory, type Branch as Category } from '../lib/catalog'
+import NotePreview from './NotePreview.vue'
+import DraftEditor from './DraftEditor.vue'
+import { owner } from '../lib/profile'
+
+const props = defineProps<{ accountId: number, admin: boolean, review: boolean, name: string, pending: boolean, error: string }>()
+defineEmits(['logout'])
+type Note = { category: string, tags: string[], source: string, title: string, updated: string, modifiedAt: number, visibility: 'PUBLIC' | 'PRIVATE', excerpt: string, body: string }
+const views = { title: '纯标题', status: '时间状态', excerpt: '含摘要' }
+const view = ref<keyof typeof views>('status')
+const notes = ref<Note[]>([])
+const busy = ref(true)
+const failed = ref(false)
+const folder = ref('')
+const scope = ref('')
+const recent = ref<string[]>([])
+const favorites = ref(new Set<string>())
+const syncError = ref(false)
+const saving = ref(false)
+let queue = Promise.resolve()
+function sync(change?: { source: string, favorite?: boolean }) {
+  queue = queue.then(async () => {
+    if (controller.signal.aborted) return
+    try {
+      const response = await fetch('/api/library/activity', {
+        method: change ? 'POST' : 'GET',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+        body: change ? JSON.stringify(change) : undefined,
+        signal: controller.signal,
+        keepalive: !!change,
+      })
+      if (!response.ok) throw new Error()
+      const data: { recent: string[], favorites: string[] } = await response.json()
+      recent.value = data.recent.filter(path => bySource.value.has(path))
+      favorites.value = new Set(data.favorites.filter(path => bySource.value.has(path)))
+      syncError.value = false
+    } catch {
+      syncError.value = true
+    }
+  })
+  return queue
+}
+async function toggleFavorite(path: string) {
+  saving.value = true
+  await sync({ source: path, favorite: !favorites.value.has(path) })
+  saving.value = false
+}
+const query = ref('')
+const selected = ref('')
+const fileFocus = ref(false)
+const highlightFile = computed(() => fileFocus.value && showFiles.value && !!selected.value)
+const nav = ref(!matchMedia('(max-width: 900px)').matches)
+const list = ref(true)
+const focus = ref(false)
+const filters = [
+  { key: '', name: '全部文章', icon: Library },
+  { key: 'recent', name: '最近打开', icon: History },
+  { key: 'edited', name: '最近编辑', icon: PenLine },
+  { key: 'favorites', name: '收藏', icon: Star },
+  { key: 'PRIVATE', name: '私人笔记', icon: Lock },
+  { key: 'PUBLIC', name: '公开文章', icon: Globe },
+]
+function directory(note: Note) {
+  return note.source.slice(0, note.source.lastIndexOf('/') + 1) || '/'
+}
+const showFiles = ref(true)
+const unfolded = ref(new Set<string>())
+type Branch = { path: string, name: string, children: Map<string, Branch>, files: Note[] }
+const directories = ref<string[]>([])
+const creatingIn = ref('')
+const folderName = ref('')
+const folderError = ref('')
+const creating = ref(false)
+const newMenu = ref('')
+const menuPosition = ref({})
+function closeNewMenu() {
+  newMenu.value = ''
+}
+function toggleNewMenu(path: string, event: MouseEvent) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const below = window.innerHeight - rect.bottom
+  menuPosition.value = {
+    right: window.innerWidth - rect.right + 'px',
+    ...(below < 100 && rect.top > below
+      ? { bottom: window.innerHeight - rect.top + 4 + 'px' }
+      : { top: rect.bottom + 4 + 'px' }),
+  }
+  newMenu.value = newMenu.value === path ? '' : path
+}
+function dismissNewMenu() {
+  document.querySelector<HTMLButtonElement>('.add-note[aria-expanded=true]')?.focus()
+  newMenu.value = ''
+}
+async function beginFolder(path: string) {
+  if (creating.value) return
+  creatingIn.value = path
+  folderName.value = folderError.value = ''
+  unfolded.value.add(path)
+  await nextTick()
+  document.querySelector<HTMLInputElement>('.new-folder input')?.focus()
+}
+async function createFolder() {
+  if (creating.value || !folderName.value.trim()) return
+  creating.value = true
+  folderError.value = ''
+  try {
+    const response = await fetch('/api/library/folders', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify({ parent: creatingIn.value, name: folderName.value.trim() }),
+    })
+    if (!response.ok) {
+      folderError.value = response.status === 409 ? '名称已存在，请换个名字。'
+        : response.status === 400 ? '名称无效，请检查特殊字符。' : '创建失败，请检查目录和登录状态。'
+      return
+    }
+    const path = await response.text()
+    directories.value.push(path)
+    if (crypto.subtle) folderIds.set(...await identify(path))
+    creatingIn.value = ''
+    filter('', path)
+    await nextTick()
+    document.querySelector('.entry .folder-name[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
+  } catch {
+    folderError.value = '无法确认结果，请刷新目录。'
+  } finally {
+    creating.value = false
+  }
+}
+function buildTree(items: Note[], folders: string[]) {
+  const root: Branch = { path: '/', name: '根目录', children: new Map(), files: [] }
+  const branches = new Map([['/', root]])
+  function ensure(source: string) {
+    let node = root
+    let path = ''
+    for (const name of source.split('/').slice(0, -1)) {
+      path += name + '/'
+      if (!node.children.has(name)) {
+        const child: Branch = { path, name, children: new Map(), files: [] }
+        node.children.set(name, child)
+        branches.set(path, child)
+      }
+      node = node.children.get(name)!
+    }
+    return node
+  }
+  for (const path of folders) ensure(path)
+  for (const note of items) ensure(note.source).files.push(note)
+  return branches
+}
+const branches = computed(() => buildTree(notes.value, directories.value))
+const rows = computed(() => {
+  const visible: { node: Branch, depth: number, file?: Note }[] = []
+  function visit(node: Branch, depth: number) {
+    visible.push({ node, depth })
+    if (!unfolded.value.has(node.path)) return
+    const children = [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    for (const child of children) visit(child, depth + 1)
+    if (showFiles.value) {
+      for (const file of node.files) visible.push({ node, depth: depth + 1, file })
+    }
+  }
+  visit(branches.value.get('/')!, 0)
+  return visible
+})
+function toggle(path: string) {
+  if (!unfolded.value.delete(path)) unfolded.value.add(path)
+  save()
+}
+let folderIds = new Map<string, string>()
+const edited = computed(() => [...notes.value]
+  .sort((a, b) => b.modifiedAt - a.modifiedAt || a.source.localeCompare(b.source))
+  .slice(0, 50))
+const editTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+function collection(key: string) {
+  if (key === 'edited') return edited.value
+  if (key === 'recent') return recent.value.map(path => bySource.value.get(path)).filter((n): n is Note => !!n)
+  if (key === 'favorites') return notes.value.filter(n => favorites.value.has(n.source))
+  return key ? notes.value.filter(n => n.visibility === key) : notes.value
+}
+const category = ref('')
+const tag = ref('')
+const expandedCategories = ref(new Set<string>())
+const categories = computed(() => categoryTree(notes.value.map(n => ({ category: n.category ?? '' }))))
+const categoryRows = computed(() => {
+  const items: { node: Category, depth: number }[] = []
+  function visit(nodes: Map<string, Category>, depth: number) {
+    for (const node of nodes.values()) {
+      items.push({ node, depth })
+      if (expandedCategories.value.has(node.path)) visit(node.children, depth + 1)
+    }
+  }
+  visit(categories.value, 0)
+  return items
+})
+function toggleCategory(path: string) {
+  if (!expandedCategories.value.delete(path)) expandedCategories.value.add(path)
+}
+const tagCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const note of notes.value) {
+    for (const name of new Set(note.tags ?? [])) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  return [...counts].sort(([a, x], [b, y]) => y - x || a.localeCompare(b, 'zh-CN'))
+})
+function selectFacet(kind: 'category' | 'tag', value: string) {
+  const target = kind === 'category' ? category : tag
+  const next = target.value === value ? '' : value
+  filter('')
+  target.value = next
+}
+const results = computed(() => collection(scope.value).filter(n =>
+  (!category.value || includesCategory(categoryPath(n.category ?? ''), category.value)) &&
+  (!tag.value || n.tags?.includes(tag.value)) &&
+  (!folder.value || directory(n) === folder.value) &&
+  (n.title + ' ' + n.source).toLowerCase().includes(query.value.trim().toLowerCase())))
+const bySource = computed(() => new Map(notes.value.map(note => [note.source, note])))
+const active = computed(() => bySource.value.get(selected.value))
+const tabs = ref<string[]>([])
+const reader = ref<HTMLElement>()
+const strip = ref<HTMLElement>()
+const positions = new Map<string, number>()
+const storageKey = props.admin ? 'library.tabs.v1' : 'library.tabs.v1.' + props.accountId
+let ids = new Map<string, string>()
+let initialized = false
+let timer: number | undefined
+
+async function identify(source: string): Promise<[string, string]> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))
+  return [source, btoa(String.fromCharCode(...new Uint8Array(bytes)))]
+}
+
+function restore() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+    if (!Array.isArray(saved?.tabs)) return false
+    fileFocus.value = saved.fileFocus === true
+    showFiles.value = saved.showFiles !== false
+    if (saved.view === 'title' || saved.view === 'excerpt') view.value = saved.view
+    if (Array.isArray(saved.expanded)) {
+      const restored = new Set(saved.expanded)
+      for (const [path, id] of folderIds) {
+        if (restored.has(id)) unfolded.value.add(path)
+        else unfolded.value.delete(path)
+        if (saved.folder === id) folder.value = path
+      }
+    }
+    const paths = new Map(Array.from(ids, ([path, id]) => [id, path]))
+    if (!folder.value && filters.some(f => f.key === saved.scope)) scope.value = saved.scope
+    for (const item of saved.tabs) {
+      const path = paths.get(item?.id)
+      if (!path || tabs.value.includes(path)) continue
+      tabs.value.push(path)
+      if (Number.isFinite(item.y)) positions.set(path, item.y)
+    }
+    selected.value = tabs.value.find(path => ids.get(path) === saved.current) ?? tabs.value[0] ?? ''
+    return true
+  } catch {
+    return false
+  }
+}
+function save() {
+  clearTimeout(timer)
+  if (!initialized || !ids.size) return
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({
+      fileFocus: fileFocus.value,
+      showFiles: showFiles.value,
+      view: view.value,
+      scope: scope.value,
+      expanded: [...unfolded.value].map(path => folderIds.get(path)),
+      folder: folderIds.get(folder.value),
+      current: ids.get(selected.value),
+      tabs: tabs.value.filter(path => ids.has(path)).map(path => ({ id: ids.get(path), y: positions.get(path) ?? 0 })),
+    }))
+  } catch {
+    // 禁用本地存储时仍可在当前页面切换标签。
+  }
+}
+function remember(event: Event) {
+  const element = event.currentTarget as HTMLElement
+  if (element !== reader.value) return
+  positions.set(selected.value, element.scrollTop)
+  clearTimeout(timer)
+  timer = window.setTimeout(save, 200)
+}
+watch(active, note => {
+  if (!note || !reader.value) return
+  reader.value.scrollTop = positions.get(note.source) ?? 0
+  strip.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
+
+function close(path: string) {
+  const i = tabs.value.indexOf(path)
+  tabs.value.splice(i, 1)
+  positions.delete(path)
+  if (selected.value === path) selected.value = tabs.value[i] ?? tabs.value[i - 1] ?? ''
+  if (!selected.value) {
+    list.value = true
+    focus.value = false
+  }
+  save()
+}
+function filter(key: string, path = '') {
+  if (key === 'recent' || key === 'favorites') sync()
+  category.value = tag.value = ''
+  scope.value = key
+  fileFocus.value = false
+  folder.value = path
+  query.value = ''
+  save()
+  list.value = true
+}
+function open(note: Note) {
+  if (!tabs.value.includes(note.source)) tabs.value.push(note.source)
+  sync({ source: note.source })
+  fileFocus.value = true
+  selected.value = note.source
+  save()
+  if (matchMedia('(max-width: 700px)').matches) list.value = false
+}
+const controller = new AbortController()
+async function load() {
+  busy.value = true
+  failed.value = false
+  try {
+    const response = await fetch(props.admin ? '/api/library' : '/api/library/mine', { cache: 'no-store', signal: controller.signal })
+    if (!response.ok) throw new Error()
+    const incoming: Note[] = await response.json()
+    const hashes = crypto.subtle ? await Promise.all(incoming.map(n => identify(n.source))) : []
+    const folderResponse = await fetch('/api/library/folders', { cache: 'no-store', signal: controller.signal })
+    if (!folderResponse.ok) throw new Error()
+    const folders: string[] = await folderResponse.json()
+    const paths = [...buildTree(incoming, folders).keys()]
+    const directoryHashes = crypto.subtle ? await Promise.all(paths.map(identify)) : []
+    if (controller.signal.aborted) return
+    directories.value = folders
+    folderIds = new Map(directoryHashes)
+    if (!initialized) unfolded.value.add('/')
+    else {
+      const available = new Set(paths)
+      if (!available.has(folder.value)) folder.value = ''
+      for (const path of unfolded.value) if (!available.has(path)) unfolded.value.delete(path)
+    }
+    ids = new Map(hashes)
+    notes.value = incoming
+    if (!initialized) {
+      if (!restore() && incoming[0]) {
+        selected.value = incoming[0].source
+        tabs.value = [selected.value]
+      } else if (selected.value && matchMedia('(max-width: 700px)').matches) {
+        list.value = false
+      }
+      initialized = true
+    } else {
+      tabs.value = tabs.value.filter(path => draftFor(path) || bySource.value.has(path))
+      if (!active.value && !draftFor(selected.value)) selected.value = tabs.value[0] ?? ''
+      if (!selected.value) {
+        list.value = true
+        focus.value = false
+      }
+    }
+    save()
+    await sync()
+  } catch {
+    notes.value = []
+    failed.value = true
+  } finally {
+    busy.value = false
+  }
+}
+type Existing = { title: string, body: string, revision: string, source: string }
+type DraftTab = { initial?: Existing, id: number, path: string, folder: string, title: string, dirty: boolean }
+const drafts = ref<DraftTab[]>([])
+const editors = new Map<number, InstanceType<typeof DraftEditor>>()
+let nextDraft = 0
+function draftFor(path: string) {
+  return drafts.value.find(d => d.path === path)
+}
+const editError = ref('')
+const opening = ref('')
+watch([selected, active], async ([path, note], _, cleanup) => {
+  editError.value = opening.value = ''
+  if (!note || note.visibility !== 'PRIVATE' || draftFor(path) || matchMedia('(pointer: coarse), (hover: none)').matches) return
+  const request = new AbortController()
+  cleanup(() => request.abort())
+  opening.value = path
+  try {
+    const response = await fetch('/api/library/edit', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify({ source: path }), signal: request.signal,
+    })
+    if (!response.ok) throw new Error()
+    const initial: Existing = { ...await response.json(), source: path }
+    if (request.signal.aborted || draftFor(path)) return
+    drafts.value.push({ id: ++nextDraft, path, folder: directory(note), title: initial.title, dirty: false, initial })
+  } catch {
+    if (!request.signal.aborted) editError.value = '无法打开编辑器，请刷新文件后重试。'
+  } finally {
+    if (!request.signal.aborted) opening.value = ''
+  }
+})
+function startDraft(path: string) {
+  newMenu.value = ''
+  unfolded.value.add(path)
+  const id = ++nextDraft
+  const key = 'draft:' + id
+  drafts.value.push({ id, path: key, folder: path, title: '未命名', dirty: false })
+  tabs.value.push(key)
+  fileFocus.value = true
+  selected.value = key
+  if (matchMedia('(max-width: 700px)').matches) list.value = false
+}
+function selectTab(path: string) {
+  fileFocus.value = true
+  const note = bySource.value.get(path)
+  if (note) open(note)
+  else selected.value = path
+}
+watch(selected, () => {
+  strip.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
+async function savedDraft(draft: DraftTab, source: string, title: string, body: string) {
+  const previous = draft.path
+  const now = new Date()
+  const note: Note = { source, title, body, visibility: 'PRIVATE', category: '未分类', tags: [],
+    updated: now.toLocaleDateString('sv-SE'), modifiedAt: now.getTime(), excerpt: body.slice(0, 120) }
+  const index = notes.value.findIndex(item => item.source === source)
+  if (index < 0) notes.value.unshift(note)
+  else notes.value[index] = { ...notes.value[index], title, body, modifiedAt: now.getTime() }
+  if (previous !== source) {
+    draft.path = source
+    tabs.value = tabs.value.map(path => path === previous ? source : path)
+    if (selected.value === previous) selected.value = source
+    sync({ source })
+    if (crypto.subtle) ids.set(...await identify(source))
+    save()
+  }
+}
+async function closeTab(path: string) {
+  const draft = draftFor(path)
+  if (!draft) return close(path)
+  await editors.get(draft.id)?.finish()
+  if (drafts.value.includes(draft)) selected.value = draft.path
+}
+function removeDraft(draft: DraftTab) {
+  if (!drafts.value.includes(draft)) return
+  drafts.value = drafts.value.filter(d => d.id !== draft.id)
+  close(draft.path)
+}
+const renameDialog = ref<HTMLDialogElement>()
+const renameField = ref<HTMLInputElement>()
+const oldPath = ref('')
+const newName = ref('')
+const renameError = ref('')
+const renaming = ref(false)
+const fileMenu = ref<HTMLElement>()
+const menuPath = ref('')
+const clipboard = ref<{ path: string, copy: boolean }>()
+const destination = ref('/')
+const action = ref<'rename' | 'move' | 'copy'>('rename')
+const targets = computed(() => ['/', ...directories.value].filter(dir =>
+  !oldPath.value.endsWith('/') || !dir.startsWith(oldPath.value)))
+function context(event: MouseEvent, path: string) {
+  if (renaming.value || busy.value || matchMedia('(pointer: coarse), (hover: none)').matches) return
+  event.preventDefault()
+  const menu = fileMenu.value!
+  menuPath.value = path
+  menu.showPopover()
+  nextTick(() => {
+    menu.style.left = Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 6)) + 'px'
+    menu.style.top = Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 6)) + 'px'
+  })
+}
+function capture(path: string, copy: boolean) {
+  fileMenu.value?.hidePopover()
+  if (path !== '/') clipboard.value = { path, copy }
+}
+function transfer(path: string, copy: boolean, target: string) {
+  fileMenu.value?.hidePopover()
+  oldPath.value = path
+  action.value = copy ? 'copy' : 'move'
+  destination.value = target
+  renameError.value = ''
+  void rename()
+}
+function paste(path: string) {
+  if (!clipboard.value) return
+  const parent = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1) || '/'
+  transfer(clipboard.value.path, clipboard.value.copy, parent)
+}
+function fileKey(event: KeyboardEvent, path: string) {
+  if (renaming.value) return
+  if (event.key === 'F2') return beginRename(event, path)
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (!['c','x','v'].includes(key)) return
+  event.preventDefault()
+  if (key === 'v') paste(path)
+  else capture(path, key === 'c')
+}
+function beginRename(event: Event, path: string) {
+  fileMenu.value?.hidePopover()
+  action.value = 'rename'
+  if (path === '/' || busy.value || matchMedia('(pointer: coarse), (hover: none)').matches) return
+  event.preventDefault()
+  oldPath.value = path
+  newName.value = path.replace(/\/$/, '').split('/').pop()!
+  if (!path.endsWith('/')) newName.value = newName.value.slice(0, -3)
+  renameError.value = ''
+  renameDialog.value?.showModal()
+  nextTick(() => renameField.value?.select())
+}
+async function rename() {
+  const moving = action.value !== 'rename'
+  if (renaming.value || (!moving && !newName.value.trim())) return
+  if (moving && !targets.value.includes(destination.value)) {
+    renameError.value = '不能放入自身或子目录，请另选目录。'
+    return
+  }
+  if (drafts.value.some(d => d.dirty || !bySource.value.has(d.path))) {
+    renameError.value = '请先保存修改或关闭空白笔记。'
+    return
+  }
+  renaming.value = true
+  const source = oldPath.value
+  try {
+    await queue
+    const response = await fetch(moving ? '/api/library/transfer' : '/api/library/rename', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify(moving ? { source, destination: destination.value, copy: action.value === 'copy' } : { source, name: newName.value.trim() }),
+    })
+    if (!response.ok) {
+      renameError.value = response.status === 409 ? '名称已存在或文件有变化，请检查后重试。'
+        : response.status === 403 ? '此次操作涉及公开文章，暂不支持。'
+        : response.status === 422 ? '目录包含非 Markdown 文件，无法完整复制。'
+        : response.status === 400 ? '名称或目标目录无效。' : '操作失败，请刷新后重试。'
+      return
+    }
+    const target = await response.text()
+    if (moving) {
+      unfolded.value.add(destination.value)
+      if (action.value === 'copy') {
+        await load()
+        filter('', destination.value)
+        renameDialog.value?.close()
+        return
+      }
+    }
+    if (clipboard.value?.path === source || (source.endsWith('/') && clipboard.value?.path.startsWith(source))) clipboard.value = undefined
+    function remap(path: string) {
+      return path === source || (source.endsWith('/') && path.startsWith(source))
+        ? target + path.slice(source.length) : path
+    }
+    drafts.value = []
+    tabs.value = tabs.value.map(remap)
+    selected.value = remap(selected.value)
+    folder.value = remap(folder.value)
+    unfolded.value = new Set([...unfolded.value].map(remap))
+    for (const [path, y] of [...positions]) {
+      positions.delete(path)
+      positions.set(remap(path), y)
+    }
+    await load()
+    if (moving) filter('', destination.value)
+    renameDialog.value?.close()
+  } catch {
+    renameError.value = '无法确认结果，请刷新查看。'
+  } finally {
+    renaming.value = false
+  }
+}
+const profile = ref<HTMLElement>()
+const trigger = ref<HTMLButtonElement>()
+const expanded = ref(false)
+function outside(event: Event) {
+  if (!(event.target as Element).closest('.add-note, .new-options')) newMenu.value = ''
+  if (!profile.value?.contains(event.target as Node)) expanded.value = false
+}
+onMounted(() => {
+  window.addEventListener('resize', closeNewMenu)
+  window.addEventListener('pagehide', save)
+  document.addEventListener('pointerdown', outside)
+  document.addEventListener('focusin', outside)
+  load()
+})
+onUnmounted(() => {
+  window.removeEventListener('resize', closeNewMenu)
+  save()
+  window.removeEventListener('pagehide', save)
+  controller.abort()
+  document.removeEventListener('pointerdown', outside)
+  document.removeEventListener('focusin', outside)
+})
+</script>
+
+<template>
+  <div class="library">
+    <header>
+      <button title="导航" :aria-pressed="nav && !focus" @click="nav = focus || !nav; focus = false"><PanelLeft /></button>
+      <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
+      <strong>{{ admin ? '知识库' : '创作中心' }}</strong>
+      <button title="刷新文件" :disabled="busy" @click="load"><RefreshCw /></button>
+      <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
+      <div ref="profile" class="profile" @keydown.esc="expanded = false; trigger?.focus()">
+        <button ref="trigger" :aria-label="name + '的个人菜单'" :aria-expanded="expanded" @click="expanded = !expanded">
+          <img v-if="admin && owner.avatar" :src="owner.avatar" alt="" /><CircleUserRound v-else />
+          <span class="user">{{ name }}</span>
+        </button>
+        <div v-if="expanded" class="personal">
+          <b>{{ name }}</b>
+          <small>{{ admin ? '站长' : review ? '投稿作者 · 发布需审核' : '投稿作者 · 可直接发布' }}</small>
+          <a href="/"><ArrowLeft />返回博客</a>
+
+          <button class="desktop" disabled><Settings />{{ admin ? '站点设置' : '个人设置' }}<small>未开放</small></button>
+          <button :disabled="pending || drafts.some(d => d.dirty)" @click="$emit('logout')"><LogOut />退出登录</button>
+          <p v-if="error" role="alert">{{ error }}</p>
+        </div>
+      </div>
+    </header>
+    <div ref="fileMenu" popover="auto" class="file-menu">
+      <template v-if="menuPath !== '/'">
+        <button @click="capture(menuPath, true)">复制 <small>Ctrl+C</small></button>
+        <button @click="capture(menuPath, false)">剪切 <small>Ctrl+X</small></button>
+      </template>
+      <button :disabled="!clipboard" @click="paste(menuPath)">粘贴 <small>Ctrl+V</small></button>
+      <template v-if="menuPath !== '/'">
+        <button @click="beginRename($event, menuPath)">重命名 <small>F2</small></button>
+      </template>
+    </div>
+    <dialog ref="renameDialog" aria-labelledby="rename-title" @cancel="renaming && $event.preventDefault()">
+      <form @submit.prevent="rename">
+        <b id="rename-title">{{ oldPath.endsWith('/') ? '重命名文件夹' : '重命名文件' }}</b>
+        <small>{{ oldPath }}</small>
+        <input ref="renameField" v-model="newName" required maxlength="160" aria-label="新名称" :readonly="renaming" />
+        <small v-if="!oldPath.endsWith('/')">保留 .md 扩展名，笔记标题不变。</small>
+        <p v-if="renameError" role="alert">{{ renameError }}</p>
+        <div>
+          <button type="button" :disabled="renaming" @click="renameDialog?.close()">取消</button>
+          <button class="confirm" :disabled="renaming || !newName.trim()">重命名</button>
+        </div>
+      </form>
+    </dialog>
+    <p v-if="syncError" role="alert">收藏或阅读记录同步失败，请刷新后重试。</p>
+    <p v-if="action !== 'rename' && renameError" role="alert" class="transfer-error">
+      {{ renameError }} <button aria-label="关闭提示" @click="renameError = ''"><X /></button>
+    </p>
+    <div class="panes" :inert="renaming">
+      <nav v-if="nav && !focus" @scroll="closeNewMenu">
+        <button v-for="f in filters" :key="f.key" :aria-pressed="!highlightFile && !folder && !category && !tag && scope === f.key" @click="filter(f.key)">
+          <component :is="f.icon" />{{ f.name }}<small>{{ collection(f.key).length }}</small>
+        </button>
+        <details class="facets">
+          <summary>分类</summary>
+          <div v-for="{ node, depth } in categoryRows" :key="node.path" class="entry"
+            :style="{ paddingLeft: Math.min(depth, 6) * 12 + 'px' }">
+            <button v-if="node.children.size" class="toggle" :aria-expanded="expandedCategories.has(node.path)"
+              :aria-label="'展开或收起' + node.name" @click="toggleCategory(node.path)"><ChevronRight /></button>
+            <i v-else />
+            <button :title="node.path" :aria-pressed="!highlightFile && category === node.path" @click="selectFacet('category', node.path)">
+              <span>{{ node.name }}</span><small>{{ node.count }}</small>
+            </button>
+          </div>
+          <p v-if="!categoryRows.length">暂无分类</p>
+        </details>
+        <details class="facets">
+          <summary>标签</summary>
+          <div class="tags">
+            <button v-for="[name, count] in tagCounts" :key="name" :aria-pressed="!highlightFile && tag === name"
+              @click="selectFacet('tag', name)">{{ name }} <small>{{ count }}</small></button>
+          </div>
+          <p v-if="!tagCounts.length">暂无标签</p>
+        </details>
+        <div class="tree-heading" title="右键或 F2 重命名文件和文件夹">
+          <h2>文件目录</h2>
+          <button @click="showFiles = !showFiles; save()">
+            {{ showFiles ? '隐藏笔记' : '显示笔记' }}
+          </button>
+        </div>
+        <div v-if="clipboard" class="clip">
+          <span :title="clipboard.path">{{ clipboard.copy ? '已复制' : '待移动' }} · {{ clipboard.path }}</span>
+          <button aria-label="清空剪贴板" @click="clipboard = undefined"><X /></button>
+        </div>
+        <div v-for="{ node, depth, file } in rows" :key="file?.source ?? node.path"
+          class="entry" :style="{ paddingLeft: Math.min(depth, 6) * 12 + 'px' }">
+          <template v-if="file">
+            <i aria-hidden="true" />
+            <button :title="file.source" @contextmenu="context($event, file.source)" @keydown="fileKey($event, file.source)" :aria-current="highlightFile && selected === file.source" @click="open(file)">
+              <FileText /><span>{{ file.source.split('/').pop() }}</span>
+            </button>
+          </template>
+          <template v-else>
+            <button v-if="node.children.size || (showFiles && node.files.length)" class="toggle"
+              :aria-label="node.name" :aria-expanded="unfolded.has(node.path)" @click="toggle(node.path)">
+              <ChevronRight />
+            </button>
+            <i v-else />
+            <button class="folder-name" :title="node.path" @contextmenu="context($event, node.path)" @keydown="fileKey($event, node.path)" :aria-pressed="!highlightFile && folder === node.path"
+              @click="filter('', node.path)" @dblclick="toggle(node.path)">
+              <Folder /><span>{{ node.name }}</span>
+            </button>
+            <button class="add-note" :title="'在' + node.name + '中新建'" :disabled="creating"
+              :aria-expanded="newMenu === node.path" :aria-label="'在' + node.name + '中新建'"
+              @click="toggleNewMenu(node.path, $event)" @keydown.esc="dismissNewMenu">+</button>
+            <div v-if="newMenu === node.path" class="new-options" :style="menuPosition" @keydown.esc="dismissNewMenu">
+              <button @click="startDraft(node.path)"><PenLine />新建笔记</button>
+              <button @click="newMenu = ''; beginFolder(node.path)"><FolderPlus />新建文件夹</button>
+            </div>
+            <div v-if="creatingIn === node.path" class="new-folder">
+              <input v-model="folderName" :readonly="creating" aria-label="新文件夹名称" placeholder="文件夹名称"
+                maxlength="120" @keydown.enter.prevent="!$event.isComposing && createFolder()"
+                @keydown.esc="!creating && (creatingIn = '')" />
+              <small v-if="folderError" role="alert">{{ folderError }}</small>
+              <small v-else>Enter 创建 · Esc 取消</small>
+            </div>
+          </template>
+        </div>
+      </nav>
+      <section v-if="list && !focus" :class="{ compact: view === 'title' }">
+        <div class="list-tools">
+          <input v-model="query" type="search" aria-label="搜索标题或路径" placeholder="搜索标题或路径" />
+          <select v-model="view" aria-label="列表视图" @change="save()">
+            <option v-for="(label, key) in views" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </div>
+        <button v-if="category || tag" class="facet-clear" title="取消筛选" @click="filter('')">
+          {{ category || '#' + tag }}<X />
+        </button>
+        <button v-for="n in results" :key="n.source" @contextmenu="context($event, n.source)" @keydown="fileKey($event, n.source)" :title="n.source" :aria-current="active === n" @click="open(n)">
+          <b><Star v-if="favorites.has(n.source)" class="marked" aria-label="已收藏" />{{ n.title }}</b>
+          <small v-if="view !== 'title'">{{ scope === 'edited' ? editTime.format(n.modifiedAt) : n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
+          <span v-if="view === 'excerpt' && n.excerpt" class="excerpt">{{ n.excerpt }}</span>
+        </button>
+        <p v-if="!busy && !results.length">{{ failed ? '读取失败' : query ? '没有匹配的文章' : scope === 'favorites' ? '点击正文上方的星标即可收藏' : scope === 'recent' ? '暂无打开记录' : '暂无文章' }}</p>
+      </section>
+      <div class="reading">
+        <div v-if="tabs.length && (!failed || drafts.length)" ref="strip" class="tabs" aria-label="已打开的文章">
+          <div v-for="path in tabs" :key="path" :aria-current="selected === path">
+            <button :title="path" @click="selectTab(path)">{{ draftFor(path)?.dirty ? '• ' : '' }}{{ (draftFor(path)?.title ?? bySource.get(path)?.title) }}</button>
+            <button :aria-label="'关闭 ' + (draftFor(path)?.title ?? bySource.get(path)?.title)" @click="closeTab(path)"><X /></button>
+          </div>
+        </div>
+        <DraftEditor v-for="draft in drafts" :key="draft.id" v-show="selected === draft.path"
+          :ref="el => el ? editors.set(draft.id, el as InstanceType<typeof DraftEditor>) : editors.delete(draft.id)"
+          :active="selected === draft.path" :folder="draft.folder" :initial="draft.initial"
+          :position="positions.get(draft.path)" @position="positions.set(draft.path, $event)"
+          :favorite="favorites.has(draft.path)" :saving="saving" @favorite="toggleFavorite(draft.path)"
+          @label="draft.title = $event" @changed="draft.dirty = $event"
+          @saved="(source, title, body) => savedDraft(draft, source, title, body)"
+          @finish="removeDraft(draft)" />
+      <p v-if="opening">正在打开笔记…</p>
+      <article v-else-if="active && !draftFor(selected)" ref="reader" :key="active.source" @scroll="remember">
+        <div>
+          <aside>
+            <small>{{ active.source }} · 只读</small>
+            <button :disabled="saving" :aria-pressed="favorites.has(active.source)" @click="toggleFavorite(active.source)">
+              <Star :fill="favorites.has(active.source) ? 'currentColor' : 'none'" />
+              {{ favorites.has(active.source) ? '取消收藏' : '收藏' }}
+            </button>
+          </aside>
+          <h1>{{ active.title }}</h1>
+          <p v-if="editError" role="alert">{{ editError }}</p>
+          <NotePreview :body="active.body" />
+        </div>
+      </article>
+      <article v-else-if="!draftFor(selected)"><p>{{ busy ? '正在读取…' : failed ? '读取失败，请刷新重试' : '从列表选择文章开始阅读' }}</p></article>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.file-menu { position: fixed; margin: 0; width: 178px; padding: 5px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 5px 20px #0002; }
+.file-menu button { width: 100%; justify-content: space-between; }
+.file-menu button:disabled { opacity: .5; cursor: default; }
+.transfer-error { display: flex; align-items: center; justify-content: center; margin: 0; background: var(--surface); }
+dialog { margin: auto; width: min(380px, 92vw); padding: 22px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--bg); }
+dialog::backdrop { background: #1116; }
+form { display: grid; gap: 12px; overflow-wrap: anywhere; }
+form div { display: flex; justify-content: flex-end; gap: 8px; }
+form .confirm { background: var(--accent-soft); color: var(--accent); }
+form p { margin: 0; }
+.library { height: 100dvh; display: flex; flex-direction: column; font-size: 14px; }
+header, button, a, .panes { display: flex; }
+header, button, a { align-items: center; gap: 8px; }
+header { padding: 8px 14px; border-bottom: 1px solid var(--line); }
+strong { margin-right: auto; font-size: 17px; }
+button, a { background: none; border: none; padding: 9px; border-radius: 6px; cursor: pointer; text-align: left; }
+button:hover, a:hover { background: var(--surface); color: var(--accent); }
+svg { width: 17px; height: 17px; flex: none; }
+.profile { position: relative; }
+.profile > button :is(img, svg) { width: 24px; height: 24px; border-radius: 50%; }
+.user { max-width: 9em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.personal {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 3;
+  width: min(256px, 90vw); padding: 8px; overflow-wrap: anywhere;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 6px 24px #0001;
+}
+.personal b, .personal small { display: block; margin: 6px 9px; }
+.personal button { width: 100%; }
+.personal button:disabled { color: var(--muted); cursor: default; background: none; }
+.personal button small { margin: 0 0 0 auto; font-size: 12px; }
+@media (max-width: 800px) {
+  .personal .desktop { display: none; }
+}
+.panes { flex: 1; min-height: 0; position: relative; }
+nav, section, article { overflow: auto; background: var(--bg); }
+nav, section { border-right: 1px solid var(--line); padding: 14px 10px; }
+nav { width: 215px; background: var(--surface); }
+section { width: 285px; }
+.facets { border-top: 1px solid var(--line); padding: 4px 0; }
+summary { padding: 8px 9px; cursor: pointer; font-weight: 500; }
+.tags { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px; }
+.tags button { width: auto; max-width: 100%; border: 1px solid var(--line); padding: 5px 7px; font-size: 13px; }
+section .facet-clear { display: flex; justify-content: space-between; padding: 7px 10px; background: var(--accent-soft); color: var(--accent); }
+.clip { display: flex; align-items: center; font-size: 12px; color: var(--muted); }
+.clip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clip button { width: auto; margin-left: auto; padding: 5px; }
+.tree-heading, .entry { display: flex; align-items: center; }
+.tree-heading { margin: 20px 0 6px; justify-content: space-between; }
+.tree-heading h2 { margin: 0 9px; }
+.tree-heading button { width: auto; font-size: 12px; padding: 6px; }
+.entry button { min-width: 0; padding: 7px 4px; gap: 5px; }
+.entry:has(.new-folder) { flex-wrap: wrap; }
+.new-options {
+  position: fixed; z-index: 5; width: 150px; padding: 4px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); box-shadow: 0 4px 16px #0002;
+}
+.new-options button { padding: 8px; font-size: 13px; }
+.entry .folder-name { flex: 1; }
+.new-folder { flex: 0 0 100%; padding: 4px; min-width: 0; }
+.new-folder input { width: 100%; }
+.new-folder small { display: block; padding-top: 5px; }
+.entry .add-note { flex: 0 0 28px; justify-content: center; font-size: 20px; line-height: 1; color: var(--muted); }
+.entry .add-note:hover, .entry .add-note[aria-expanded=true] { background: var(--accent-soft); color: var(--accent); }
+@media (pointer: coarse), (hover: none) { .entry .add-note { display: none; } }
+.entry span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.entry .toggle, .entry i { flex: 0 0 24px; }
+.toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+nav button, section button { width: 100%; overflow-wrap: anywhere; }
+nav button:hover:not([aria-pressed=true], [aria-current=true], .add-note) { background: var(--line); color: var(--ink); }
+nav small { margin-left: auto; }
+small, p, h2 { color: var(--muted); font-size: 13px; }
+h2, p { margin: 24px 10px 10px; }
+input, select { height: 36px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: inherit; font: 13px var(--sans); }
+input { min-width: 0; flex: 1; padding-inline: 9px; }
+select { padding-inline: 6px; cursor: pointer; }
+select:hover, select:focus-visible { border-color: var(--accent); }
+select:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent); }
+section button { display: grid; gap: 4px; padding: 12px; }
+.list-tools { display: flex; gap: 6px; position: sticky; top: -14px; background: var(--bg); padding: 14px 0 10px; margin-top: -14px; }
+.compact > button { padding-block: 8px; }
+.compact b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--ink-soft); font-size: 13px; line-height: 1.6; }
+b { font-weight: 500; }
+[aria-pressed=true], [aria-current=true] { background: var(--accent-soft); color: var(--accent); }
+.reading { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.tabs { display: flex; overflow-x: auto; flex: none; border-bottom: 1px solid var(--line); }
+.tabs > div { display: flex; flex: none; align-items: center; border-right: 1px solid var(--line); }
+.tabs [aria-current=true] { box-shadow: inset 0 -2px var(--accent); }
+.tabs button:first-child { display: block; max-width: 180px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 12px; }
+.tabs svg { width: 14px; height: 14px; }
+article { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.marked { width: 14px; height: 14px; color: var(--accent); fill: currentColor; vertical-align: -2px; margin-right: 5px; }
+aside { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+aside button { flex: none; font-size: 13px; }
+article > div { max-width: 820px; margin: auto; padding: 5% 6%; }
+h1 { font: 700 30px/1.45 var(--serif); margin: 14px 0 28px; }
+pre { white-space: pre-wrap; font: 16px/1.95 var(--sans); }
+@media(max-width:900px) {
+  nav { position: absolute; inset: 0 auto 0 0; z-index: 2; }
+  .user { display: none; }
+}
+@media(max-width:700px) {
+  section { position: absolute; inset: 0; width: 100%; z-index: 1; }
+  header { gap: 0; padding: 6px; }
+  button, a { padding: 8px; }
+}
+</style>

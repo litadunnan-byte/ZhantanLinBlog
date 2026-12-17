@@ -1,0 +1,34 @@
+server:
+  port: 8080
+  servlet:
+    session:
+      tracking-modes: cookie
+      timeout: 30m
+      cookie:
+        name: MINOVALE_SESSION
+        http-only: true
+        same-site: lax
+
+spring:
+  application:
+    name: yubai-blog
+  jackson:
+    default-property-inclusion: non_null
+
+blog:
+  # 本地 Markdown 内容目录；默认相对 server/ 工作目录，可用环境变量覆盖
+  content-dir: ${BLOG_CONTENT_DIR:../content}
+
+logging:
+  level:
+    com.yubai.blog: INFO
+
+---
+spring:
+  config:
+    activate:
+      on-profile: "!mysql"
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration

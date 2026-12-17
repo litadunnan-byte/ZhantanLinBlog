@@ -1,0 +1,15 @@
+spring:
+  config:
+    import: optional:file:./.env[.properties]
+  datasource:
+    url: jdbc:mysql://${BLOG_DB_HOST:127.0.0.1}:${BLOG_DB_PORT:3306}/${BLOG_DB_NAME:minovale_blog}?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&characterEncoding=UTF-8
+    username: ${BLOG_DB_USER}
+    password: ${BLOG_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+      connection-timeout: 10000
+  flyway:
+    clean-disabled: true
+    validate-on-migrate: true
+    encoding: UTF-8
