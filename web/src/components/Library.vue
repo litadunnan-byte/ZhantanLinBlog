@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, watch, onMounted, onUnmounted, ref } from 'vue'
-import { CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
+import { ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { owner } from '../lib/profile'
 
 defineProps<{ name: string, pending: boolean, error: string }>()
@@ -24,7 +24,48 @@ const filters = [
 function directory(note: Note) {
   return note.source.slice(0, note.source.lastIndexOf('/') + 1) || '/'
 }
-const folders = computed(() => [...new Set(notes.value.map(directory))].sort())
+const treeMode = ref(false)
+const unfolded = ref(new Set<string>())
+type Branch = { path: string, name: string, children: Map<string, Branch>, files: Note[] }
+function buildTree(items: Note[]) {
+  const root: Branch = { path: '/', name: '根目录', children: new Map(), files: [] }
+  const branches = new Map([['/', root]])
+  for (const note of items) {
+    let node = root
+    let path = ''
+    for (const name of note.source.split('/').slice(0, -1)) {
+      path += name + '/'
+      if (!node.children.has(name)) {
+        const child: Branch = { path, name, children: new Map(), files: [] }
+        node.children.set(name, child)
+        branches.set(path, child)
+      }
+      node = node.children.get(name)!
+    }
+    node.files.push(note)
+  }
+  return branches
+}
+const branches = computed(() => buildTree(notes.value))
+const rows = computed(() => {
+  const visible: { node: Branch, depth: number, file?: Note }[] = []
+  function visit(node: Branch, depth: number) {
+    visible.push({ node, depth })
+    if (!unfolded.value.has(node.path)) return
+    const children = [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    for (const child of children) visit(child, depth + 1)
+    if (treeMode.value) {
+      for (const file of node.files) visible.push({ node, depth: depth + 1, file })
+    }
+  }
+  visit(branches.value.get('/')!, 0)
+  return visible
+})
+function toggle(path: string) {
+  if (!unfolded.value.delete(path)) unfolded.value.add(path)
+  save()
+}
+let folderIds = new Map<string, string>()
 const results = computed(() => notes.value.filter(n =>
   (!folder.value || directory(n) === folder.value) &&
   (!visibility.value || visibility.value === n.visibility) &&
@@ -49,6 +90,15 @@ function restore() {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
     if (!Array.isArray(saved?.tabs)) return false
+    treeMode.value = saved.treeMode === true
+    if (Array.isArray(saved.expanded)) {
+      const restored = new Set(saved.expanded)
+      for (const [path, id] of folderIds) {
+        if (restored.has(id)) unfolded.value.add(path)
+        else unfolded.value.delete(path)
+        if (saved.folder === id) folder.value = path
+      }
+    }
     const paths = new Map(Array.from(ids, ([path, id]) => [id, path]))
     for (const item of saved.tabs) {
       const path = paths.get(item?.id)
@@ -67,6 +117,9 @@ function save() {
   if (!initialized || !ids.size) return
   try {
     localStorage.setItem(storageKey, JSON.stringify({
+      treeMode: treeMode.value,
+      expanded: [...unfolded.value].map(path => folderIds.get(path)),
+      folder: folderIds.get(folder.value),
       current: ids.get(selected.value),
       tabs: tabs.value.map(path => ({ id: ids.get(path), y: positions.get(path) ?? 0 })),
     }))
@@ -102,8 +155,8 @@ function filter(key: string, path = '') {
   visibility.value = key
   folder.value = path
   query.value = ''
+  save()
   list.value = true
-  if (matchMedia('(max-width: 900px)').matches) nav.value = false
 }
 function open(note: Note) {
   if (!tabs.value.includes(note.source)) tabs.value.push(note.source)
@@ -120,7 +173,16 @@ async function load() {
     if (!response.ok) throw new Error()
     const incoming: Note[] = await response.json()
     const hashes = crypto.subtle ? await Promise.all(incoming.map(n => identify(n.source))) : []
+    const paths = [...buildTree(incoming).keys()]
+    const directories = crypto.subtle ? await Promise.all(paths.map(identify)) : []
     if (controller.signal.aborted) return
+    folderIds = new Map(directories)
+    if (!initialized) unfolded.value.add('/')
+    else {
+      const available = new Set(paths)
+      if (!available.has(folder.value)) folder.value = ''
+      for (const path of unfolded.value) if (!available.has(path)) unfolded.value.delete(path)
+    }
     ids = new Map(hashes)
     notes.value = incoming
     if (!initialized) {
@@ -197,10 +259,29 @@ onUnmounted(() => {
         <button v-for="f in filters" :key="f.key" :aria-pressed="!folder && visibility === f.key" @click="filter(f.key)">
           <component :is="f.icon" />{{ f.name }}<small>{{ notes.filter(n => !f.key || n.visibility === f.key).length }}</small>
         </button>
-        <h2>文件目录</h2>
-        <button v-for="path in folders" :key="path" :aria-pressed="folder === path" @click="filter('', path)">
-          <Folder /><span>{{ path === '/' ? '根目录' : path.slice(0, -1) }}</span>
-        </button>
+        <div class="tree-heading">
+          <h2>文件目录</h2>
+          <button :aria-pressed="treeMode" title="切换文件树模式" @click="treeMode = !treeMode; save()">
+            {{ treeMode ? '文件树' : '文件夹' }}
+          </button>
+        </div>
+        <div v-for="{ node, depth, file } in rows" :key="file?.source ?? node.path"
+          class="entry" :style="{ paddingLeft: Math.min(depth, 6) * 12 + 'px' }">
+          <button v-if="file" :title="file.source" :aria-current="selected === file.source" @click="open(file)">
+            <FileText /><span>{{ file.source.split('/').pop() }}</span>
+          </button>
+          <template v-else>
+            <button v-if="node.children.size || (treeMode && node.files.length)" class="toggle"
+              :aria-label="node.name" :aria-expanded="unfolded.has(node.path)" @click="toggle(node.path)">
+              <ChevronRight />
+            </button>
+            <i v-else />
+            <button :title="node.path" :aria-pressed="folder === node.path"
+              @click="treeMode ? toggle(node.path) : filter('', node.path)">
+              <Folder /><span>{{ node.name }}</span>
+            </button>
+          </template>
+        </div>
       </nav>
       <section v-if="list && !focus">
         <input v-model="query" type="search" aria-label="搜索标题或路径" placeholder="搜索标题或路径" />
@@ -260,6 +341,14 @@ nav, section, article { overflow: auto; background: var(--bg); }
 nav, section { border-right: 1px solid var(--line); padding: 14px 10px; }
 nav { width: 215px; background: var(--surface); }
 section { width: 285px; }
+.tree-heading, .entry { display: flex; align-items: center; }
+.tree-heading { margin: 20px 0 6px; justify-content: space-between; }
+.tree-heading h2 { margin: 0 9px; }
+.tree-heading button { width: auto; font-size: 12px; padding: 6px; }
+.entry button { min-width: 0; padding: 7px 4px; gap: 5px; }
+.entry span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.entry .toggle, .entry i { flex: 0 0 24px; }
+.toggle[aria-expanded=true] svg { transform: rotate(90deg); }
 nav button, section button { width: 100%; overflow-wrap: anywhere; }
 nav small { margin-left: auto; }
 small, p, h2 { color: var(--muted); font-size: 13px; }
