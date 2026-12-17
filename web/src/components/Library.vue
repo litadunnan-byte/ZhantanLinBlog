@@ -460,6 +460,61 @@ const renaming = ref(false)
 const fileMenu = ref<HTMLElement>()
 const menuPath = ref('')
 const clipboard = ref<{ path: string, copy: boolean }>()
+const dragging = ref('')
+const hoverFolder = ref('')
+let expandTimer: number | undefined
+function parentOf(path: string) {
+  const leaf = path.replace(/\/$/, '')
+  return leaf.slice(0, leaf.lastIndexOf('/') + 1) || '/'
+}
+function canDrag(path: string) {
+  return path !== '/' && !busy.value && !renaming.value &&
+    !matchMedia('(pointer: coarse), (hover: none)').matches &&
+    (path.endsWith('/') || bySource.value.get(path)?.visibility === 'PRIVATE')
+}
+function startDrag(event: DragEvent, path: string) {
+  if (!event.dataTransfer || !canDrag(path)) {
+    event.preventDefault()
+    return
+  }
+  dragging.value = path
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('application/x-library-item', 'internal')
+  closeNewMenu()
+}
+function clearHover() {
+  clearTimeout(expandTimer)
+  hoverFolder.value = ''
+}
+function endDrag() {
+  clearHover()
+  dragging.value = ''
+}
+function allowedTarget(path: string) {
+  const source = dragging.value
+  return !!source && !(source.endsWith('/') && path.startsWith(source)) && path !== parentOf(source)
+}
+function overFolder(event: DragEvent, path: string) {
+  if (!dragging.value || !event.dataTransfer) return
+  event.preventDefault()
+  const allowed = allowedTarget(path)
+  event.dataTransfer.dropEffect = allowed ? 'move' : 'none'
+  if (path === hoverFolder.value) return
+  clearHover()
+  hoverFolder.value = path
+  if (!unfolded.value.has(path) && (allowed || path === parentOf(dragging.value))) {
+    expandTimer = window.setTimeout(() => unfolded.value.add(path), 600)
+  }
+}
+function leaveFolder(event: DragEvent) {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) clearHover()
+}
+function dropFolder(event: DragEvent, path: string) {
+  if (!dragging.value) return
+  event.preventDefault()
+  if (allowedTarget(path)) transfer(dragging.value, false, path)
+  endDrag()
+}
 const destination = ref('/')
 const action = ref<'rename' | 'move' | 'copy'>('rename')
 const targets = computed(() => ['/', ...directories.value].filter(dir =>
@@ -591,6 +646,7 @@ onUnmounted(() => {
   window.removeEventListener('resize', closeNewMenu)
   save()
   window.removeEventListener('pagehide', save)
+  endDrag()
   controller.abort()
   document.removeEventListener('pointerdown', outside)
   document.removeEventListener('focusin', outside)
@@ -685,10 +741,14 @@ onUnmounted(() => {
           <button aria-label="清空剪贴板" @click="clipboard = undefined"><X /></button>
         </div>
         <div v-for="{ node, depth, file } in rows" :key="file?.source ?? node.path"
-          class="entry" :style="{ paddingLeft: Math.min(depth, 6) * 12 + 'px' }">
+          class="entry" :style="{ paddingLeft: Math.min(depth, 6) * 12 + 'px' }"
+          :class="{ 'drop-target': !file && hoverFolder === node.path && allowedTarget(node.path) }"
+          @dragover="!file && overFolder($event, node.path)" @dragleave="!file && leaveFolder($event)"
+          @drop="!file && dropFolder($event, node.path)">
           <template v-if="file">
             <i aria-hidden="true" />
-            <button :title="file.source" @contextmenu="context($event, file.source)" @keydown="fileKey($event, file.source)" :aria-current="highlightFile && selected === file.source" @click="open(file)">
+            <button :draggable="canDrag(file.source)" @dragstart="startDrag($event, file.source)" @dragend="endDrag"
+              :title="file.source" @contextmenu="context($event, file.source)" @keydown="fileKey($event, file.source)" :aria-current="highlightFile && selected === file.source" @click="open(file)">
               <FileText /><span>{{ file.source.split('/').pop() }}</span>
             </button>
           </template>
@@ -698,7 +758,8 @@ onUnmounted(() => {
               <ChevronRight />
             </button>
             <i v-else />
-            <button class="folder-name" :title="node.path" @contextmenu="context($event, node.path)" @keydown="fileKey($event, node.path)" :aria-pressed="!highlightFile && folder === node.path"
+            <button :draggable="canDrag(node.path)" @dragstart="startDrag($event, node.path)" @dragend="endDrag"
+              class="folder-name" :title="node.path" @contextmenu="context($event, node.path)" @keydown="fileKey($event, node.path)" :aria-pressed="!highlightFile && folder === node.path"
               @click="filter('', node.path)" @dblclick="toggle(node.path)">
               <Folder /><span>{{ node.name }}</span>
             </button>
@@ -729,7 +790,8 @@ onUnmounted(() => {
         <button v-if="category || tag" class="facet-clear" title="取消筛选" @click="filter('')">
           {{ category || '#' + tag }}<X />
         </button>
-        <button v-for="n in results" :key="n.source" @contextmenu="context($event, n.source)" @keydown="fileKey($event, n.source)" :title="n.source" :aria-current="active === n" @click="open(n)">
+        <button v-for="n in results" :key="n.source" :draggable="canDrag(n.source)"
+          @dragstart="startDrag($event, n.source)" @dragend="endDrag" @contextmenu="context($event, n.source)" @keydown="fileKey($event, n.source)" :title="n.source" :aria-current="active === n" @click="open(n)">
           <b><Star v-if="favorites.has(n.source)" class="marked" aria-label="已收藏" />{{ n.title }}</b>
           <small v-if="view !== 'title'">{{ scope === 'edited' ? editTime.format(n.modifiedAt) : n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
           <span v-if="view === 'excerpt' && n.excerpt" class="excerpt">{{ n.excerpt }}</span>
@@ -832,6 +894,8 @@ section .facet-clear { display: flex; justify-content: space-between; padding: 7
   background: var(--bg); box-shadow: 0 4px 16px #0002;
 }
 .new-options button { padding: 8px; font-size: 13px; }
+.entry.drop-target { border-radius: 6px; outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-soft); }
+.entry.drop-target button { background: transparent; }
 .entry .folder-name { flex: 1; }
 .new-folder { flex: 0 0 100%; padding: 4px; min-width: 0; }
 .new-folder input { width: 100%; }
