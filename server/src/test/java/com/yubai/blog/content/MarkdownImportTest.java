@@ -3,7 +3,6 @@ package com.yubai.blog.content;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
-import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -23,7 +22,7 @@ class MarkdownImportTest {
 
     private String importSlug(String slug) {
         String raw = "---\nslug: " + slug + "\n---\nbody";
-        return MarkdownImport.prepare("note.md", raw, LocalDate.now(), Set.of()).lines()
+        return MarkdownImport.prepare("note.md", raw, LocalDate.now(), ignored -> false).lines()
                 .filter(line -> line.startsWith("slug: ")).findFirst().orElseThrow().substring(6);
     }
 }

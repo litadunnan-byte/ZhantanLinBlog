@@ -547,6 +547,7 @@ async function importFiles() {
   const input = importInput.value
   if (!input?.files?.length || importing.value) return
   const batch = Array.from(input.files)
+  const batchId = crypto.randomUUID?.()
   input.value = ''
   const folder = importFolder
   importing.value = true
@@ -564,7 +565,7 @@ async function importFiles() {
         const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
         const result = await fetch('/api/library/import', {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
-          body: JSON.stringify({ folder, name: file.name, content }), signal: controller.signal,
+          body: JSON.stringify({ folder, name: file.name, content, batchId }), signal: controller.signal,
         })
         if (result.status === 201) added.push(await result.text())
         else failures.push(file.name + (result.status === 422 ? '（正文或文件头格式有误）'

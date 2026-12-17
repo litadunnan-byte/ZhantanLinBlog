@@ -168,6 +168,8 @@ class AccountIntegrationTest {
                 .content(body)).andExpect(status().isNoContent());
         assertThat(file).doesNotExist();
         assertThat(folder).doesNotExist();
+        assertThat(db.queryForList("SELECT source_path FROM library_file_index WHERE owner_id = ?", String.class, id))
+                .doesNotContain("single.md", "discard/child.md");
         try (var entries = Files.list(directory.resolve(".trash").resolve(Long.toString(id)))) {
             var originals = new java.util.HashSet<String>();
             for (var entry : entries.toList()) {
@@ -260,6 +262,8 @@ class AccountIntegrationTest {
         }
         assertThat(Files.readString(folder.resolve("总纲.md"))).isEqualTo("总纲");
         assertThat(root.resolve("利斯塔 2")).doesNotExist();
+        assertThat(db.queryForList("SELECT source_path FROM library_file_index WHERE owner_id = ?", String.class, author.id()))
+                .containsExactlyInAnyOrder("利斯塔/第三卷.md", "利斯塔/总纲.md");
         mvc.perform(get(url).session(session)).andExpect(jsonPath("$.length()").value(2));
     }
 
@@ -329,10 +333,48 @@ class AccountIntegrationTest {
         var file = Files.writeString(folder.resolve("one.md"), "body");
         var first = mvc.perform(get(url).session(session)).andReturn().getResponse().getContentAsString();
         assertThat(first).isNotEqualTo(withFolder);
-        Files.writeString(file, "new body");
+        String select = "SELECT slug FROM library_file_index WHERE owner_id = ?";
+        assertThat(db.queryForList(select, String.class, id)).containsExactly("one");
+        Files.writeString(file, "---\nslug: External-Update\n---\nnew body");
         mvc.perform(get(url).session(session)).andExpect(content().string(org.hamcrest.Matchers.not(first)));
+        assertThat(db.queryForList(select, String.class, id)).containsExactly("external-update");
         Files.delete(file);
         mvc.perform(get(url).session(session)).andExpect(content().string(withFolder));
+        assertThat(db.queryForList(select, String.class, id)).isEmpty();
+    }
+
+    @Test
+    void indexedImportChecksExistingAndSameBatchSlugsPerOwner(@Autowired MockMvc mvc) throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        String existing = UUID.randomUUID().toString();
+        String shared = UUID.randomUUID().toString();
+        Files.writeString(directory.resolve("admin-only.md"), "---\nslug: " + shared + "\n---\n");
+        var adminSession = new MockHttpSession();
+        adminSession.setAttribute("accountId", admin());
+        adminSession.setAttribute("version", accounts.activeAccount(admin()).orElseThrow().sessionVersion());
+        mvc.perform(get("/api/library/version").session(adminSession)).andExpect(status().isOk());
+
+        long id = accounts.createAuthor(admin(), login, "索引测试", password, true).id();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var root = Files.createDirectories(directory.resolve(".authors/" + id));
+        Files.writeString(root.resolve("old.md"), "\uFEFF---\r\nslug: " + existing + "\r\n---\r\n");
+        var batch = UUID.randomUUID();
+        for (String slug : java.util.List.of(existing, shared, shared)) {
+            var input = java.util.Map.of("folder", "/", "name", "test.md", "batchId", batch,
+                    "content", "---\nslug: " + slug + "\n---\ntext");
+            mvc.perform(post("/api/library/import").session(session).header("X-Blog-Request","1")
+                    .contentType("application/json").content(mapper.writeValueAsBytes(input)))
+                    .andExpect(status().isCreated());
+        }
+        var slugs = db.queryForList("SELECT slug FROM library_file_index WHERE owner_id = ?", String.class, id);
+        assertThat(slugs).hasSize(4).doesNotHaveDuplicates().contains(existing, shared);
+        assertThat(Files.readString(root.resolve("test.md"))).doesNotContain(existing);
+        assertThat(Files.readString(root.resolve("test 2.md"))).contains(shared);
+        assertThat(Files.readString(root.resolve("test 3.md"))).doesNotContain(shared);
+        assertThat(db.queryForList("SELECT source_path FROM library_file_index WHERE owner_id = ?", String.class, id))
+                .containsExactlyInAnyOrder("old.md", "test.md", "test 2.md", "test 3.md");
     }
 
     @Test
@@ -420,6 +462,8 @@ class AccountIntegrationTest {
                 .content(mapper.writeValueAsString(input))).andExpect(status().isOk())
                 .andExpect(content().string("transfer 2/"));
         assertThat(directory.resolve("transfer 2/child/one.md")).exists();
+        assertThat(db.queryForList("SELECT source_path FROM library_file_index WHERE owner_id = ?", String.class, id))
+                .contains("transfer/child/one.md", "transfer 2/child/one.md").doesNotContain("transfer/one.md");
         assertThat(parent.resolve("child/one.md")).exists();
     }
 

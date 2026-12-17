@@ -8,6 +8,9 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -66,7 +69,7 @@ public class MarkdownParser {
             title = fileStem;
         }
 
-        String slug = sanitizeSlug(text(meta.get("slug")).isBlank() ? fileStem : text(meta.get("slug")));
+        String slug = slug(meta, fileStem);
         LocalDate date = date(meta.get("date"), fallbackDate, source);
         String category = text(meta.get("category"));
         if (category.isBlank()) {
@@ -103,7 +106,28 @@ public class MarkdownParser {
         return new MarkdownDocument(post, body, date(meta.get("updated"), date, source));
     }
 
-    private Map<String, Object> parseYaml(String yamlText, String source) {
+    private String slug(Map<String, Object> meta, String stem) {
+        String value = text(meta.get("slug"));
+        return sanitizeSlug(value.isBlank() ? stem : value);
+    }
+
+    String readSlug(Path file) throws IOException {
+        String stem = stripExtension(file.getFileName().toString());
+        try (var reader = Files.newBufferedReader(file)) {
+            String first = reader.readLine();
+            if ("---".equals(first) || "\uFEFF---".equals(first)) {
+                var header = new StringBuilder();
+                for (String line; (line = reader.readLine()) != null; ) {
+                    if (CLOSING_FENCE.matcher(line).matches())
+                        return slug(parseYaml(header.toString(), file.getFileName().toString()), stem);
+                    header.append(line).append('\n');
+                }
+            }
+        }
+        return sanitizeSlug(stem);
+    }
+
+    private synchronized Map<String, Object> parseYaml(String yamlText, String source) {
         if (yamlText.isBlank()) {
             return Map.of();
         }

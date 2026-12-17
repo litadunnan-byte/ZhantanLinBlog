@@ -12,7 +12,7 @@ import java.time.ZoneOffset;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
+import java.util.function.Predicate;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -24,7 +24,7 @@ final class MarkdownImport {
     private static final Pattern UUID_SLUG = Pattern.compile(
             "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
 
-    static String prepare(String name, String raw, LocalDate today, Set<String> usedSlugs) {
+    static String prepare(String name, String raw, LocalDate today, Predicate<String> slugExists) {
         if (raw.indexOf('\0') >= 0) throw new ResponseStatusException(UNPROCESSABLE_ENTITY);
         String body = raw.replaceFirst("^\uFEFF", "").replace("\r\n", "\n").replace('\r', '\n');
         var fields = new LinkedHashMap<String, Object>();
@@ -38,11 +38,11 @@ final class MarkdownImport {
         if (blank(fields.get("title"))) fields.put("title", name.substring(0, name.length() - 3));
         Object slug = fields.get("slug");
         if (!(slug instanceof String value) || !UUID_SLUG.matcher(value).matches()
-                || usedSlugs.contains(MarkdownParser.sanitizeSlug(value))) {
+                || slugExists.test(MarkdownParser.sanitizeSlug(value))) {
             String generated;
             do {
                 generated = UUID.randomUUID().toString();
-            } while (usedSlugs.contains(generated));
+            } while (slugExists.test(generated));
             fields.put("slug", generated);
         }
         if (blank(fields.get("date"))) fields.put("date", today.toString());

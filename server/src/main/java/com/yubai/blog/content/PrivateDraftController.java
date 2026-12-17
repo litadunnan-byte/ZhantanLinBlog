@@ -12,7 +12,12 @@ import java.security.MessageDigest;
 import java.io.IOException;
 import java.nio.file.*;
 import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static com.yubai.blog.account.AccountService.Role.*;
 import static org.springframework.http.HttpStatus.*;
@@ -25,11 +30,11 @@ class PrivateDraftController {
     private final MarkdownParser parser;
     private final LibraryRename rename;
     private final LibraryTrash trash;
-    private final ContentService content;
+    private final LibraryFileIndex index;
 
     PrivateDraftController(ContentProperties properties, ObjectMapper json, MarkdownParser parser,
-                           LibraryRename rename, LibraryTrash trash, ContentService content) {
-        this.content = content;
+                           LibraryRename rename, LibraryTrash trash, LibraryFileIndex index) {
+        this.index = index;
         this.trash = trash;
         this.rename = rename;
         this.parser = parser;
@@ -43,33 +48,52 @@ class PrivateDraftController {
     @Access(roles = {ADMIN, AUTHOR})
     public java.util.List<String> folders(@RequestAttribute("currentAccount") AccountService.Account user)
             throws IOException {
-        return scan(user, false);
+        Path root = resolveFolder(user, "");
+        var entries = new LinkedHashMap<String, String>();
+        collect(root, root, entries, false);
+        return java.util.List.copyOf(entries.keySet());
     }
+
+    private final Map<Long, String> indexedVersions = new HashMap<>();
+    private record Batch(UUID id, long started) {}
+    private final Map<Long, Batch> batches = new HashMap<>();
 
     @GetMapping("/api/library/version")
     @Access(roles = {ADMIN, AUTHOR})
-    public String version(@RequestAttribute("currentAccount") AccountService.Account user) throws IOException {
-        var entries = new java.util.ArrayList<>(scan(user, true));
-        entries.sort(String::compareTo);
-        return java.util.HexFormat.of().formatHex(digest(json.writeValueAsBytes(entries)));
+    public synchronized String version(@RequestAttribute("currentAccount") AccountService.Account user) throws IOException {
+        return synchronizeIndex(user, false);
     }
 
-    private java.util.List<String> scan(AccountService.Account user, boolean includeFiles) throws IOException {
-        Path root = properties.resolvedContentDir().toRealPath();
-        if (user.role() == AUTHOR) {
-            Path authors = root.resolve(".authors");
-            if (!Files.isDirectory(authors, LinkOption.NOFOLLOW_LINKS) || !authors.toRealPath().equals(authors))
-                return java.util.List.of();
-            root = authors.resolve(Long.toString(user.id()));
-            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !root.toRealPath().equals(root))
-                return java.util.List.of();
+    private String synchronizeIndex(AccountService.Account user, boolean force) throws IOException {
+        Path root = resolveFolder(user, "");
+        var entries = new TreeMap<String, String>();
+        collect(root, root, entries, true);
+        String version = java.util.HexFormat.of().formatHex(digest(json.writeValueAsBytes(entries)));
+        if (force || !version.equals(indexedVersions.get(user.id()))) {
+            index.reconcile(user.id(), root, entries);
+            indexedVersions.put(user.id(), version);
         }
-        var result = new java.util.ArrayList<String>();
-        collect(root, root, result, includeFiles);
-        return result;
+        return version;
     }
 
-    private void collect(Path root, Path parent, java.util.List<String> result, boolean includeFiles) throws IOException {
+    // 原件已经保存或移动后，索引更新失败不能让前端误以为文件操作失败。
+    // 使当前批次失效，下一次轮询或导入必须先成功重建索引。
+    private void afterFileChange(AccountService.Account user) {
+        indexedVersions.remove(user.id());
+        batches.remove(user.id());
+        try {
+            synchronizeIndex(user, true);
+        } catch (IOException | org.springframework.dao.DataAccessException ex) {
+            logIndexFailure(user.id(), ex);
+        }
+    }
+
+    private void logIndexFailure(long owner, Exception ex) {
+        System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                "文件已写入，索引将在下次同步重试，账号 " + owner, ex);
+    }
+
+    private void collect(Path root, Path parent, Map<String, String> result, boolean includeFiles) throws IOException {
         try (var children = Files.newDirectoryStream(parent)) {
             for (Path child : children) {
                 String name = child.getFileName().toString();
@@ -77,12 +101,12 @@ class PrivateDraftController {
                 String path = root.relativize(child).toString().replace('\\', '/');
                 if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
                     if (!child.toRealPath().equals(child)) continue;
-                    result.add(path + "/");
+                    result.put(path + "/", "");
                     collect(root, child, result, includeFiles);
                 } else if (includeFiles && name.toLowerCase(java.util.Locale.ROOT).endsWith(".md")) {
                     var attrs = Files.readAttributes(child, java.nio.file.attribute.BasicFileAttributes.class,
                             LinkOption.NOFOLLOW_LINKS);
-                    if (attrs.isRegularFile()) result.add(path + "\0" + attrs.size() + "\0" + attrs.lastModifiedTime());
+                    if (attrs.isRegularFile()) result.put(path, LibraryFileIndex.stamp(attrs));
                 }
             }
         }
@@ -141,7 +165,9 @@ class PrivateDraftController {
     public synchronized String restore(@RequestAttribute("currentAccount") AccountService.Account user,
                                        @RequestBody TrashItem input) throws IOException {
         if (input.id() == null) throw new ResponseStatusException(BAD_REQUEST);
-        return trash.restore(resolveFolder(user, ""), trashBin(user), input.id());
+        String restored = trash.restore(resolveFolder(user, ""), trashBin(user), input.id());
+        afterFileChange(user);
+        return restored;
     }
 
     @PostMapping("/api/library/trash/purge")
@@ -180,6 +206,7 @@ class PrivateDraftController {
             sources.add(source);
         }
         trash.move(user.id(), root, trashBin(user), sources, input);
+        afterFileChange(user);
     }
 
     record Transfer(String source, String destination, boolean copy) {}
@@ -215,6 +242,7 @@ class PrivateDraftController {
             throw new ResponseStatusException(CONFLICT);
         }
         rename.transfer(user, root, from, to, input.copy());
+        afterFileChange(user);
         return destination + to.getFileName() + (folder ? "/" : "");
     }
 
@@ -246,10 +274,11 @@ class PrivateDraftController {
             throw new ResponseStatusException(NOT_FOUND);
         if (Files.exists(to, LinkOption.NOFOLLOW_LINKS)) throw new ResponseStatusException(CONFLICT);
         rename.apply(user, root, from, to);
+        afterFileChange(user);
         return prefix + name + (folder ? "/" : "");
     }
 
-    record ImportFile(String folder, String name, String content) {}
+    record ImportFile(String folder, String name, String content, UUID batchId) {}
 
     @PostMapping("/api/library/import")
     @Access(roles = {ADMIN, AUTHOR})
@@ -270,16 +299,31 @@ class PrivateDraftController {
         String source = folder + filename;
         if (source.length() > 512) throw new ResponseStatusException(BAD_REQUEST);
         LocalDate today = LocalDate.now();
-        var documents = user.role() == ADMIN ? content.originals() : content.authorNotes(user.id());
-        var usedSlugs = documents.stream().map(doc -> doc.post().slug()).collect(java.util.stream.Collectors.toSet());
-        String raw = MarkdownImport.prepare(name, input.content(), today, usedSlugs);
+        // 同一次多选只核对一次目录，单独请求及超时批次重新核对。
+        Batch batch = batches.get(user.id());
+        long now = System.nanoTime();
+        if (input.batchId() == null || batch == null || !input.batchId().equals(batch.id())
+                || now - batch.started() > TimeUnit.MINUTES.toNanos(1)) {
+            synchronizeIndex(user, true);
+            batches.put(user.id(), new Batch(input.batchId(), now));
+        }
+        String raw = MarkdownImport.prepare(name, input.content(), today, slug -> index.contains(user.id(), slug));
         var post = parser.parse(raw, filename, today, source).post();
         if (post.visibility() != Visibility.PRIVATE || post.title().length() > 255 || post.slug().length() > 255)
             throw new ResponseStatusException(UNPROCESSABLE_ENTITY);
         Path temp = Files.createTempFile(parent, ".import-", ".tmp");
         try {
             Files.writeString(temp, raw);
-            Files.move(temp, parent.resolve(filename));
+            index.record(user.id(), source, post.slug(), temp);
+            try {
+                Files.move(temp, parent.resolve(filename));
+            } catch (IOException ex) {
+                batches.remove(user.id());
+                indexedVersions.remove(user.id());
+                synchronizeIndex(user, true);
+                throw ex;
+            }
+            indexedVersions.remove(user.id());
         } catch (FileAlreadyExistsException ex) {
             throw new ResponseStatusException(CONFLICT);
         } finally {
@@ -387,7 +431,15 @@ class PrivateDraftController {
             }
             String next = UUID.randomUUID().toString();
             session.setAttribute("edit-" + next, new Edit(user.id(), file, header, title, digest(bytes)));
-            return new Saved(folder + file.getFileName(), next, Files.getLastModifiedTime(file).toMillis());
+            String saved = folder + file.getFileName();
+            indexedVersions.remove(user.id());
+            try {
+                index.record(user.id(), saved, parsed.post().slug(), file);
+            } catch (IOException | org.springframework.dao.DataAccessException ex) {
+                batches.remove(user.id());
+                logIndexFailure(user.id(), ex);
+            }
+            return new Saved(saved, next, Files.getLastModifiedTime(file).toMillis());
         } catch (FileAlreadyExistsException ex) {
             throw new ResponseStatusException(CONFLICT);
         } catch (IOException ex) {
