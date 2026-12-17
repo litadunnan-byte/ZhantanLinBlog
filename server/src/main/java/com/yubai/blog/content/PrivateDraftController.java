@@ -40,6 +40,18 @@ class PrivateDraftController {
     @Access(roles = {ADMIN, AUTHOR})
     public java.util.List<String> folders(@RequestAttribute("currentAccount") AccountService.Account user)
             throws IOException {
+        return scan(user, false);
+    }
+
+    @GetMapping("/api/library/version")
+    @Access(roles = {ADMIN, AUTHOR})
+    public String version(@RequestAttribute("currentAccount") AccountService.Account user) throws IOException {
+        var entries = new java.util.ArrayList<>(scan(user, true));
+        entries.sort(String::compareTo);
+        return java.util.HexFormat.of().formatHex(digest(json.writeValueAsBytes(entries)));
+    }
+
+    private java.util.List<String> scan(AccountService.Account user, boolean includeFiles) throws IOException {
         Path root = properties.resolvedContentDir().toRealPath();
         if (user.role() == AUTHOR) {
             Path authors = root.resolve(".authors");
@@ -50,18 +62,25 @@ class PrivateDraftController {
                 return java.util.List.of();
         }
         var result = new java.util.ArrayList<String>();
-        collect(root, root, result);
+        collect(root, root, result, includeFiles);
         return result;
     }
 
-    private void collect(Path root, Path parent, java.util.List<String> result) throws IOException {
+    private void collect(Path root, Path parent, java.util.List<String> result, boolean includeFiles) throws IOException {
         try (var children = Files.newDirectoryStream(parent)) {
             for (Path child : children) {
-                if (child.getFileName().toString().startsWith(".")
-                        || !Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
-                        || !child.toRealPath().equals(child)) continue;
-                result.add(root.relativize(child).toString().replace('\\', '/') + "/");
-                collect(root, child, result);
+                String name = child.getFileName().toString();
+                if (name.startsWith(".") || Files.isSymbolicLink(child)) continue;
+                String path = root.relativize(child).toString().replace('\\', '/');
+                if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+                    if (!child.toRealPath().equals(child)) continue;
+                    result.add(path + "/");
+                    collect(root, child, result, includeFiles);
+                } else if (includeFiles && name.toLowerCase(java.util.Locale.ROOT).endsWith(".md")) {
+                    var attrs = Files.readAttributes(child, java.nio.file.attribute.BasicFileAttributes.class,
+                            LinkOption.NOFOLLOW_LINKS);
+                    if (attrs.isRegularFile()) result.add(path + "\0" + attrs.size() + "\0" + attrs.lastModifiedTime());
+                }
             }
         }
     }
@@ -228,7 +247,7 @@ class PrivateDraftController {
     }
 
     record Draft(String title, String folder, String body, String revision) {}
-    record Saved(String source, String revision) {}
+    record Saved(String source, String revision, long modifiedAt) {}
     private record Edit(long user, Path file, String header, String title, byte[] digest) {}
     record OpenRequest(String source) {}
     record Opened(String title, String body, String revision) {}
@@ -326,7 +345,7 @@ class PrivateDraftController {
             }
             String next = UUID.randomUUID().toString();
             session.setAttribute("edit-" + next, new Edit(user.id(), file, header, title, digest(bytes)));
-            return new Saved(folder + file.getFileName(), next);
+            return new Saved(folder + file.getFileName(), next, Files.getLastModifiedTime(file).toMillis());
         } catch (FileAlreadyExistsException ex) {
             throw new ResponseStatusException(CONFLICT);
         } catch (IOException ex) {

@@ -119,6 +119,7 @@ async function createFolder() {
       return
     }
     const path = await response.text()
+    changes++
     directories.value.push(path)
     if (crypto.subtle) folderIds.set(...await identify(path))
     creatingIn.value = ''
@@ -324,10 +325,53 @@ function open(note: Note) {
   if (matchMedia('(max-width: 700px)').matches) list.value = false
 }
 const controller = new AbortController()
-async function load() {
+let version = ''
+let checking = false
+let refreshTimer: number | undefined
+let returnTimer: number | undefined
+function refreshOnReturn() {
+  clearTimeout(returnTimer)
+  if (document.hidden || controller.signal.aborted) return
+  // 聚焦和可见性事件可能连续触发，正在同步时保留最后一次刷新。
+  returnTimer = window.setTimeout(() => {
+    if (document.hidden || controller.signal.aborted) return
+    if (checking || !canRefresh()) {
+      refreshOnReturn()
+      return
+    }
+    void load()
+  }, 250)
+}
+let changes = 0
+async function readVersion() {
+  const response = await fetch('/api/library/version', { cache: 'no-store', signal: controller.signal })
+  if (!response.ok) throw new Error()
+  return response.text()
+}
+function canRefresh() {
+  return !document.hidden && !controller.signal.aborted && !busy.value && !renaming.value &&
+    !creating.value && !dragging.value && !document.querySelector('dialog[open]')
+}
+async function checkFiles() {
+  if (checking || !canRefresh()) return
+  checking = true
+  const before = changes
+  try {
+    const latest = await readVersion()
+    if (!canRefresh() || changes !== before) return
+    if (version !== latest || failed.value) await load(latest)
+  } catch {
+    // 保留当前内容，等待下次轮询。
+  } finally {
+    checking = false
+  }
+}
+async function load(latest?: string, discard?: DraftTab) {
+  const generation = ++changes
   busy.value = true
   failed.value = false
   try {
+    const snapshot = latest ?? await readVersion().catch(() => '')
     const response = await fetch(props.admin ? '/api/library' : '/api/library/mine', { cache: 'no-store', signal: controller.signal })
     if (!response.ok) throw new Error()
     const incoming: Note[] = await response.json()
@@ -337,7 +381,24 @@ async function load() {
     const folders: string[] = await folderResponse.json()
     const paths = [...buildTree(incoming, folders).keys()]
     const directoryHashes = crypto.subtle ? await Promise.all(paths.map(identify)) : []
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || generation !== changes) return
+    version = snapshot
+    const updated = new Map(incoming.map(n => [n.source, n]))
+    drafts.value = drafts.value.filter(draft => {
+      if (draft === discard) {
+        if (updated.has(draft.path)) return false
+        draft.external = true
+        return true
+      }
+      const previous = bySource.value.get(draft.path)
+      if (!previous) return true
+      const current = updated.get(draft.path)
+      const changed = !current || current.visibility !== previous.visibility ||
+        current.modifiedAt !== previous.modifiedAt || current.title !== previous.title ||
+        current.body !== previous.body
+      if (changed && draft.dirty) draft.external = true
+      return !changed || draft.dirty
+    })
     directories.value = folders
     folderIds = new Map(directoryHashes)
     if (!initialized) unfolded.value.add('/')
@@ -367,14 +428,14 @@ async function load() {
     save()
     await sync()
   } catch {
-    notes.value = []
-    failed.value = true
+    if (!initialized) failed.value = true
+    version = ''
   } finally {
     busy.value = false
   }
 }
 type Existing = { title: string, body: string, revision: string, source: string }
-type DraftTab = { initial?: Existing, id: number, path: string, folder: string, title: string, dirty: boolean }
+type DraftTab = { external?: boolean, initial?: Existing, id: number, path: string, folder: string, title: string, dirty: boolean }
 const drafts = ref<DraftTab[]>([])
 const editors = new Map<number, InstanceType<typeof DraftEditor>>()
 let nextDraft = 0
@@ -424,14 +485,16 @@ function selectTab(path: string) {
 watch(selected, () => {
   strip.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }, { flush: 'post' })
-async function savedDraft(draft: DraftTab, source: string, title: string, body: string) {
+async function savedDraft(draft: DraftTab, source: string, title: string, body: string, modifiedAt: number) {
+  changes++
+  draft.external = false
   const previous = draft.path
   const now = new Date()
   const note: Note = { source, title, body, visibility: 'PRIVATE', category: '未分类', tags: [],
-    updated: now.toLocaleDateString('sv-SE'), modifiedAt: now.getTime(), excerpt: body.slice(0, 120) }
+    updated: now.toLocaleDateString('sv-SE'), modifiedAt, excerpt: body.slice(0, 120) }
   const index = notes.value.findIndex(item => item.source === source)
   if (index < 0) notes.value.unshift(note)
-  else notes.value[index] = { ...notes.value[index], title, body, modifiedAt: now.getTime() }
+  else notes.value[index] = { ...notes.value[index], title, body, modifiedAt }
   if (previous !== source) {
     draft.path = source
     tabs.value = tabs.value.map(path => path === previous ? source : path)
@@ -446,6 +509,17 @@ async function closeTab(path: string) {
   if (!draft) return close(path)
   await editors.get(draft.id)?.finish()
   if (drafts.value.includes(draft)) selected.value = draft.path
+}
+const discarding = ref<number>()
+async function discardDraft(draft: DraftTab) {
+  if (draft.path.startsWith('draft:')) return removeDraft(draft)
+  if (busy.value || discarding.value !== undefined) return
+  discarding.value = draft.id
+  try {
+    await load(undefined, draft)
+  } finally {
+    discarding.value = undefined
+  }
 }
 function removeDraft(draft: DraftTab) {
   if (!drafts.value.includes(draft)) return
@@ -770,8 +844,15 @@ onMounted(() => {
   document.addEventListener('pointerdown', outside)
   document.addEventListener('focusin', outside)
   load()
+  refreshTimer = window.setInterval(checkFiles, 8000)
+  window.addEventListener('focus', refreshOnReturn)
+  document.addEventListener('visibilitychange', refreshOnReturn)
 })
 onUnmounted(() => {
+  clearInterval(refreshTimer)
+  clearTimeout(returnTimer)
+  window.removeEventListener('focus', refreshOnReturn)
+  document.removeEventListener('visibilitychange', refreshOnReturn)
   clearTimeout(noticeTimer)
   window.removeEventListener('resize', closeNewMenu)
   save()
@@ -789,7 +870,7 @@ onUnmounted(() => {
       <button title="导航" :aria-pressed="nav && !focus" @click="nav = focus || !nav; focus = false"><PanelLeft /></button>
       <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
       <strong>{{ admin ? '知识库' : '创作中心' }}</strong>
-      <button title="刷新文件" :disabled="busy" @click="load"><RefreshCw /></button>
+      <button title="刷新文件" :disabled="busy" @click="load()"><RefreshCw /></button>
       <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
       <div v-if="picked.size" class="clip selection">
         <span>已选 {{ picked.size }} 项</span>
@@ -963,7 +1044,8 @@ onUnmounted(() => {
           :position="positions.get(draft.path)" @position="positions.set(draft.path, $event)"
           :favorite="favorites.has(draft.path)" :saving="saving" @favorite="toggleFavorite(draft.path)"
           @label="draft.title = $event" @changed="draft.dirty = $event"
-          @saved="(source, title, body) => savedDraft(draft, source, title, body)"
+          @saved="(source, title, body, modifiedAt) => savedDraft(draft, source, title, body, modifiedAt)"
+          :inert="discarding === draft.id" :refreshing="busy" :external="draft.external" @discard="discardDraft(draft)"
           @finish="removeDraft(draft)" />
       <p v-if="opening">正在打开笔记…</p>
       <article v-else-if="active && !draftFor(selected)" ref="reader" :key="active.source" @scroll="remember">

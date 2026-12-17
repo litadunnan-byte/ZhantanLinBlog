@@ -308,6 +308,34 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void versionTracksOnlyVisibleLibraryFiles(@Autowired MockMvc mvc) throws Exception {
+        long id = accounts.createAuthor(admin(), login, "文件同步", password, true).id();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        String url = "/api/library/version";
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+        var root = Files.createDirectories(directory.resolve(".authors/" + id));
+        var empty = mvc.perform(get(url).session(session)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(empty).matches("[0-9a-f]{64}");
+        Files.writeString(root.resolve(".hidden.md"), "ignore");
+        Files.writeString(root.resolve("image.txt"), "ignore");
+        Files.writeString(directory.resolve("other-library.md"), "ignore");
+        mvc.perform(get(url).session(session)).andExpect(content().string(empty));
+        var folder = Files.createDirectory(root.resolve("sub"));
+        var withFolder = mvc.perform(get(url).session(session)).andReturn().getResponse().getContentAsString();
+        assertThat(withFolder).isNotEqualTo(empty);
+        var file = Files.writeString(folder.resolve("one.md"), "body");
+        var first = mvc.perform(get(url).session(session)).andReturn().getResponse().getContentAsString();
+        assertThat(first).isNotEqualTo(withFolder);
+        Files.writeString(file, "new body");
+        mvc.perform(get(url).session(session)).andExpect(content().string(org.hamcrest.Matchers.not(first)));
+        Files.delete(file);
+        mvc.perform(get(url).session(session)).andExpect(content().string(withFolder));
+    }
+
+    @Test
     void transferPrivateNotes(@Autowired MockMvc mvc) throws Exception {
         var session = new MockHttpSession();
         long id = admin();

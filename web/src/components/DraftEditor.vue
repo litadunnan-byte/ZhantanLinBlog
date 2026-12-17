@@ -4,8 +4,8 @@ import LiveMarkdown from './LiveMarkdown.vue'
 import NotePreview from './NotePreview.vue'
 import { Lock, Save, Star, BookOpen, PenLine } from 'lucide-vue-next'
 
-const props = defineProps<{ folder: string, active: boolean, initial?: { title: string, source: string, body: string, revision: string }, favorite: boolean, saving: boolean, position?: number }>()
-const emit = defineEmits<{ favorite: [], position: [value: number], finish: [source: string], saved: [source: string, title: string, body: string], label: [title: string], changed: [dirty: boolean] }>()
+const props = defineProps<{ folder: string, refreshing: boolean, external?: boolean, active: boolean, initial?: { title: string, source: string, body: string, revision: string }, favorite: boolean, saving: boolean, position?: number }>()
+const emit = defineEmits<{ favorite: [], discard: [], position: [value: number], finish: [source: string], saved: [source: string, title: string, body: string, modifiedAt: number], label: [title: string], changed: [dirty: boolean] }>()
 const titleField = ref<HTMLInputElement>()
 const textField = ref<InstanceType<typeof LiveMarkdown>>()
 const reading = ref(false)
@@ -16,6 +16,7 @@ const dirty = ref(false)
 const pending = ref(false)
 const leaving = ref(false)
 const conflict = ref(false)
+const conflictMessage = '文件已被更改，请将您的版本与文件内容进行比较，或用您的更改覆盖文件内容。'
 const error = ref('')
 let revision = props.initial?.revision
 let timer: number | undefined
@@ -24,33 +25,56 @@ let writing: Promise<void> | undefined
 watch(title, value => emit('label', value.trim() || '未命名'))
 watch(dirty, value => emit('changed', value))
 defineExpose({ finish })
+watch(() => props.external, changed => {
+  if (changed && dirty.value) {
+    clearTimeout(timer)
+    conflict.value = true
+  }
+}, { immediate: true })
 watch([title, body], () => {
   dirty.value = true
   clearTimeout(timer)
-  if (!error.value) timer = window.setTimeout(save, 2000)
+  if (!error.value && !conflict.value) timer = window.setTimeout(save, 2000)
 }, { flush: 'sync' })
 
-async function write() {
+async function write(mode: 'save' | 'overwrite' | 'copy' = 'save') {
   const snapshot = { title: title.value, body: body.value, revision, folder: props.folder }
   pending.value = true
   error.value = ''
   try {
+    if (mode === 'copy') snapshot.revision = undefined
+    if (mode === 'overwrite') {
+      // 仅本次覆盖使用最新版本，保留磁盘上的元数据和写入期间的冲突检查。
+      const current = await fetch('/api/library/edit', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+        body: JSON.stringify({ source: source.value }),
+      })
+      if (!current.ok) {
+        error.value = '无法读取原私人笔记，未覆盖。'
+        return
+      }
+      const latest = await current.json()
+      if (!latest.revision) throw new Error()
+      snapshot.revision = latest.revision
+    }
     const response = await fetch('/api/library/drafts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
       body: JSON.stringify(snapshot),
     })
     if (!response.ok) {
-      conflict.value = response.status === 409
-      error.value = conflict.value ? '文件已变化，已停止覆盖。可将当前内容另存为副本。'
+      if (response.status === 409 && source.value) conflict.value = true
+      error.value = response.status === 409 ? conflictMessage
         : response.status === 401 ? '登录已过期，请先复制当前内容。' : '保存失败，请检查标题和目录后重试。'
       return
     }
     const data = await response.json()
+    conflict.value = false
     source.value = data.source
     revision = data.revision
-    emit('saved', data.source, snapshot.title.trim() || '未命名', snapshot.body)
+    emit('saved', data.source, snapshot.title.trim() || '未命名', snapshot.body, data.modifiedAt)
     dirty.value = title.value !== snapshot.title || body.value !== snapshot.body
+    if (dirty.value && mode !== 'save') timer = window.setTimeout(save, 2000)
   } catch {
     error.value = '暂时无法确认保存结果，请保留当前内容。'
   } finally {
@@ -75,10 +99,10 @@ async function finish() {
   if (!dirty.value && !error.value) emit('finish', source.value)
   leaving.value = false
 }
-function copy() {
-  revision = undefined
-  conflict.value = false
-  save()
+function resolveConflict(mode: 'overwrite' | 'copy') {
+  if (!conflict.value || pending.value || props.refreshing) return
+  clearTimeout(timer)
+  writing = write(mode)
 }
 function enterBody(event: KeyboardEvent) {
   if (event.isComposing) return
@@ -120,13 +144,15 @@ onUnmounted(() => {
       <button @click="reading = !reading">
         <PenLine v-if="reading" /><BookOpen v-else />{{ reading ? '编辑' : '阅读' }}
       </button>
-      <button v-if="conflict" @click="copy">另存副本</button>
-      <button v-else :disabled="pending || !dirty" title="保存 (Ctrl+S)" @click="save">
+      <button v-if="conflict" class="save-action" :disabled="refreshing || pending" @click="resolveConflict('copy')">另存为副本</button>
+      <button v-else class="save-action" :disabled="pending || !dirty" title="保存 (Ctrl+S)" @click="save">
         <Save />{{ pending ? '保存中…' : dirty || !source ? '保存' : '已保存' }}
       </button>
     </header>
-    <p v-if="error" role="alert">{{ error }}
-      <button @click="emit('finish', source)">放弃未保存的修改</button>
+    <p v-if="conflict || error" role="alert">
+      <span>{{ error || (pending ? '正在保存…' : conflictMessage) }}</span>
+      <button :disabled="refreshing || pending" @click="emit('discard')">放弃更改</button>
+      <button v-if="conflict" :disabled="refreshing || pending" @click="resolveConflict('overwrite')">覆盖</button>
     </p>
     <div v-show="reading" class="page preview">
       <h1>{{ title || '未命名' }}</h1>
@@ -146,6 +172,7 @@ onUnmounted(() => {
 .writer { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-size: 14px; }
 header, button, small, p { display: flex; align-items: center; gap: 7px; }
 header { padding: 3px 14px; border-bottom: 1px solid var(--line); }
+.save-action { box-sizing: border-box; flex: 0 0 calc(5em + 24px); justify-content: center; white-space: nowrap; }
 header span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 small { color: var(--accent); margin-inline: 8px; }
 svg { width: 16px; height: 16px; }
@@ -158,5 +185,8 @@ button:disabled { cursor: default; color: var(--muted); }
 input { width: 100%; color: inherit; background: transparent; border: 0; padding: 0; outline: none; caret-color: var(--accent); }
 input { font: 700 34px/1.5 var(--serif); margin-bottom: 20px; }
 footer { color: var(--muted); padding: 10px 24px; font-size: 12px; text-align: right; }
-p { margin: 0; padding: 6px 18px; background: var(--surface); }
+p span { flex: 1 1 180px; }
+p button { color: var(--accent); }
+p button:hover:enabled { background: var(--accent-soft); }
+p { display: flex; flex-wrap: wrap; align-items: center; margin: 0; padding: 6px 18px; background: var(--surface); }
 </style>
