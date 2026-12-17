@@ -577,6 +577,22 @@ function context(event: MouseEvent, path: string) {
     menu.style.top = Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 6)) + 'px'
   })
 }
+const pathNotice = ref('')
+let noticeTimer: number | undefined
+async function copyRelativePaths(path: string) {
+  fileMenu.value?.hidePopover()
+  const paths = picked.value.has(path)
+    ? visiblePaths.value.filter(item => picked.value.has(item))
+    : [path]
+  try {
+    await navigator.clipboard.writeText(paths.join('\n'))
+    pathNotice.value = paths.length === 1 ? '已复制相对路径' : '已复制 ' + paths.length + ' 条相对路径'
+  } catch {
+    pathNotice.value = '复制失败，请检查浏览器剪贴板权限'
+  }
+  clearTimeout(noticeTimer)
+  noticeTimer = window.setTimeout(() => { pathNotice.value = '' }, 3000)
+}
 function capture(path: string, copy: boolean) {
   fileMenu.value?.hidePopover()
   if (path !== '/') clipboard.value = { paths: sources(path), copy }
@@ -698,6 +714,7 @@ onMounted(() => {
   load()
 })
 onUnmounted(() => {
+  clearTimeout(noticeTimer)
   window.removeEventListener('resize', closeNewMenu)
   save()
   window.removeEventListener('pagehide', save)
@@ -736,9 +753,11 @@ onUnmounted(() => {
         </div>
       </div>
     </header>
+    <div v-if="pathNotice" role="status" class="path-notice">{{ pathNotice }}</div>
     <div ref="fileMenu" popover="auto" class="file-menu">
       <template v-if="menuPath !== '/'">
         <button @click="capture(menuPath, true)">复制 <small>Ctrl+C</small></button>
+        <button @click="copyRelativePaths(menuPath)">复制相对路径</button>
         <button @click="capture(menuPath, false)">剪切 <small>Ctrl+X</small></button>
       </template>
       <button :disabled="!clipboard" @click="paste(menuPath)">粘贴 <small>Ctrl+V</small></button>
@@ -894,6 +913,11 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.path-notice {
+  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 10;
+  padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--ink); pointer-events: none;
+}
 .file-menu { position: fixed; margin: 0; width: 178px; padding: 5px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 5px 20px #0002; }
 .file-menu button { width: 100%; justify-content: space-between; }
 .file-menu button:disabled { opacity: .5; cursor: default; }
