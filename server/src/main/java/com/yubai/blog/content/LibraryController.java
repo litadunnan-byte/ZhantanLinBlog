@@ -19,13 +19,14 @@ class LibraryController {
         this.content = content;
     }
 
-    record Note(String source, String title, Visibility visibility, LocalDate updated, String body) {}
+    record Note(String source, String title, Visibility visibility, LocalDate updated, String excerpt, String body) {}
 
     @GetMapping
     @Access(roles = AccountService.Role.ADMIN)
     public List<Note> notes() {
         return content.originals().stream()
-                .map(d -> new Note(d.post().source(), d.post().title(), d.post().visibility(), d.updated(), d.body()))
+                .map(d -> new Note(d.post().source(), d.post().title(), d.post().visibility(),
+                        d.updated(), d.post().excerpt(), d.body()))
                 .sorted(Comparator.comparing(Note::updated).reversed())
                 .toList();
     }

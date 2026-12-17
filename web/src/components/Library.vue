@@ -5,7 +5,9 @@ import { owner } from '../lib/profile'
 
 defineProps<{ name: string, pending: boolean, error: string }>()
 defineEmits(['logout'])
-type Note = { source: string, title: string, updated: string, visibility: 'PUBLIC' | 'PRIVATE', body: string }
+type Note = { source: string, title: string, updated: string, visibility: 'PUBLIC' | 'PRIVATE', excerpt: string, body: string }
+const views = { title: '纯标题', status: '时间状态', excerpt: '含摘要' }
+const view = ref<keyof typeof views>('status')
 const notes = ref<Note[]>([])
 const busy = ref(true)
 const failed = ref(false)
@@ -91,6 +93,7 @@ function restore() {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
     if (!Array.isArray(saved?.tabs)) return false
     treeMode.value = saved.treeMode === true
+    if (saved.view === 'title' || saved.view === 'excerpt') view.value = saved.view
     if (Array.isArray(saved.expanded)) {
       const restored = new Set(saved.expanded)
       for (const [path, id] of folderIds) {
@@ -118,6 +121,7 @@ function save() {
   try {
     localStorage.setItem(storageKey, JSON.stringify({
       treeMode: treeMode.value,
+      view: view.value,
       expanded: [...unfolded.value].map(path => folderIds.get(path)),
       folder: folderIds.get(folder.value),
       current: ids.get(selected.value),
@@ -283,11 +287,17 @@ onUnmounted(() => {
           </template>
         </div>
       </nav>
-      <section v-if="list && !focus">
-        <input v-model="query" type="search" aria-label="搜索标题或路径" placeholder="搜索标题或路径" />
-        <button v-for="n in results" :key="n.source" :aria-current="active === n" @click="open(n)">
+      <section v-if="list && !focus" :class="{ compact: view === 'title' }">
+        <div class="list-tools">
+          <input v-model="query" type="search" aria-label="搜索标题或路径" placeholder="搜索标题或路径" />
+          <select v-model="view" aria-label="列表视图" @change="save()">
+            <option v-for="(label, key) in views" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </div>
+        <button v-for="n in results" :key="n.source" :title="n.source" :aria-current="active === n" @click="open(n)">
           <b>{{ n.title }}</b>
-          <small>{{ n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
+          <small v-if="view !== 'title'">{{ n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
+          <span v-if="view === 'excerpt' && n.excerpt" class="excerpt">{{ n.excerpt }}</span>
         </button>
         <p v-if="!busy && !results.length">{{ failed ? '读取失败' : '暂无文章' }}</p>
       </section>
@@ -353,8 +363,16 @@ nav button, section button { width: 100%; overflow-wrap: anywhere; }
 nav small { margin-left: auto; }
 small, p, h2 { color: var(--muted); font-size: 13px; }
 h2, p { margin: 24px 10px 10px; }
-input { width: 100%; padding: 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: inherit; margin-bottom: 10px; }
+input, select { height: 36px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: inherit; font: 13px var(--sans); }
+input { min-width: 0; flex: 1; padding-inline: 9px; }
+select { padding-inline: 6px; cursor: pointer; }
+select:hover, select:focus-visible { border-color: var(--accent); }
+select:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent); }
 section button { display: grid; gap: 4px; padding: 12px; }
+.list-tools { display: flex; gap: 6px; position: sticky; top: -14px; background: var(--bg); padding: 14px 0 10px; margin-top: -14px; }
+.compact > button { padding-block: 8px; }
+.compact b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--ink-soft); font-size: 13px; line-height: 1.6; }
 b { font-weight: 500; }
 [aria-pressed=true], [aria-current=true] { background: var(--accent-soft); color: var(--accent); }
 .reading { display: flex; flex-direction: column; flex: 1; min-width: 0; }
