@@ -618,7 +618,7 @@ onUnmounted(() => {
             </button>
             <i v-else />
             <button class="folder-name" :title="node.path" @contextmenu="beginRename($event, node.path)" @keydown.f2="beginRename($event, node.path)" :aria-pressed="!highlightFile && folder === node.path"
-              @click="unfolded.add(node.path); filter('', node.path)">
+              @click="filter('', node.path)" @dblclick="toggle(node.path)">
               <Folder /><span>{{ node.name }}</span>
             </button>
             <button class="add-note" :title="'在' + node.name + '中新建'" :disabled="creating"
