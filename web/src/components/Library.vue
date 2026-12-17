@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { CircleUserRound, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
+import { computed, watch, onMounted, onUnmounted, ref } from 'vue'
+import { CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { owner } from '../lib/profile'
 
 defineProps<{ name: string, pending: boolean, error: string }>()
@@ -29,16 +29,86 @@ const results = computed(() => notes.value.filter(n =>
   (!folder.value || directory(n) === folder.value) &&
   (!visibility.value || visibility.value === n.visibility) &&
   (n.title + ' ' + n.source).toLowerCase().includes(query.value.trim().toLowerCase())))
-const active = computed(() => results.value.find(n => n.source === selected.value) ?? results.value[0])
+const bySource = computed(() => new Map(notes.value.map(note => [note.source, note])))
+const active = computed(() => bySource.value.get(selected.value))
+const tabs = ref<string[]>([])
+const reader = ref<HTMLElement>()
+const strip = ref<HTMLElement>()
+const positions = new Map<string, number>()
+const storageKey = 'library.tabs.v1'
+let ids = new Map<string, string>()
+let initialized = false
+let timer: number | undefined
+
+async function identify(source: string): Promise<[string, string]> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))
+  return [source, btoa(String.fromCharCode(...new Uint8Array(bytes)))]
+}
+
+function restore() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+    if (!Array.isArray(saved?.tabs)) return false
+    const paths = new Map(Array.from(ids, ([path, id]) => [id, path]))
+    for (const item of saved.tabs) {
+      const path = paths.get(item?.id)
+      if (!path || tabs.value.includes(path)) continue
+      tabs.value.push(path)
+      if (Number.isFinite(item.y)) positions.set(path, item.y)
+    }
+    selected.value = tabs.value.find(path => ids.get(path) === saved.current) ?? tabs.value[0] ?? ''
+    return true
+  } catch {
+    return false
+  }
+}
+function save() {
+  clearTimeout(timer)
+  if (!initialized || !ids.size) return
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({
+      current: ids.get(selected.value),
+      tabs: tabs.value.map(path => ({ id: ids.get(path), y: positions.get(path) ?? 0 })),
+    }))
+  } catch {
+    // 禁用本地存储时仍可在当前页面切换标签。
+  }
+}
+function remember(event: Event) {
+  const element = event.currentTarget as HTMLElement
+  if (element !== reader.value) return
+  positions.set(selected.value, element.scrollTop)
+  clearTimeout(timer)
+  timer = window.setTimeout(save, 200)
+}
+watch(active, note => {
+  if (!note || !reader.value) return
+  reader.value.scrollTop = positions.get(note.source) ?? 0
+  strip.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
+
+function close(path: string) {
+  const i = tabs.value.indexOf(path)
+  tabs.value.splice(i, 1)
+  positions.delete(path)
+  if (selected.value === path) selected.value = tabs.value[i] ?? tabs.value[i - 1] ?? ''
+  if (!selected.value) {
+    list.value = true
+    focus.value = false
+  }
+  save()
+}
 function filter(key: string, path = '') {
   visibility.value = key
   folder.value = path
-  selected.value = query.value = ''
+  query.value = ''
   list.value = true
   if (matchMedia('(max-width: 900px)').matches) nav.value = false
 }
 function open(note: Note) {
+  if (!tabs.value.includes(note.source)) tabs.value.push(note.source)
   selected.value = note.source
+  save()
   if (matchMedia('(max-width: 700px)').matches) list.value = false
 }
 const controller = new AbortController()
@@ -48,7 +118,28 @@ async function load() {
   try {
     const response = await fetch('/api/library', { cache: 'no-store', signal: controller.signal })
     if (!response.ok) throw new Error()
-    notes.value = await response.json()
+    const incoming: Note[] = await response.json()
+    const hashes = crypto.subtle ? await Promise.all(incoming.map(n => identify(n.source))) : []
+    if (controller.signal.aborted) return
+    ids = new Map(hashes)
+    notes.value = incoming
+    if (!initialized) {
+      if (!restore() && incoming[0]) {
+        selected.value = incoming[0].source
+        tabs.value = [selected.value]
+      } else if (selected.value && matchMedia('(max-width: 700px)').matches) {
+        list.value = false
+      }
+      initialized = true
+    } else {
+      tabs.value = tabs.value.filter(path => bySource.value.has(path))
+      if (!active.value) selected.value = tabs.value[0] ?? ''
+      if (!selected.value) {
+        list.value = true
+        focus.value = false
+      }
+    }
+    save()
   } catch {
     notes.value = []
     failed.value = true
@@ -63,11 +154,14 @@ function outside(event: Event) {
   if (!profile.value?.contains(event.target as Node)) expanded.value = false
 }
 onMounted(() => {
+  window.addEventListener('pagehide', save)
   document.addEventListener('pointerdown', outside)
   document.addEventListener('focusin', outside)
   load()
 })
 onUnmounted(() => {
+  save()
+  window.removeEventListener('pagehide', save)
   controller.abort()
   document.removeEventListener('pointerdown', outside)
   document.removeEventListener('focusin', outside)
@@ -116,14 +210,22 @@ onUnmounted(() => {
         </button>
         <p v-if="!busy && !results.length">{{ failed ? '读取失败' : '暂无文章' }}</p>
       </section>
-      <article v-if="active" :key="active.source">
+      <div class="reading">
+        <div v-if="tabs.length && !failed" ref="strip" class="tabs" aria-label="已打开的文章">
+          <div v-for="path in tabs" :key="path" :aria-current="selected === path">
+            <button :title="path" @click="open(bySource.get(path)!)">{{ bySource.get(path)?.title }}</button>
+            <button :aria-label="'关闭 ' + bySource.get(path)?.title" @click="close(path)"><X /></button>
+          </div>
+        </div>
+      <article v-if="active" ref="reader" :key="active.source" @scroll="remember">
         <div>
           <small>{{ active.source }} · 只读</small>
           <h1>{{ active.title }}</h1>
           <pre>{{ active.body }}</pre>
         </div>
       </article>
-      <article v-else><p>{{ busy ? '正在读取…' : failed ? '读取失败，请刷新重试' : '没有符合条件的文章' }}</p></article>
+      <article v-else><p>{{ busy ? '正在读取…' : failed ? '读取失败，请刷新重试' : '从列表选择文章开始阅读' }}</p></article>
+      </div>
     </div>
   </div>
 </template>
@@ -166,6 +268,12 @@ input { width: 100%; padding: 9px; border: 1px solid var(--line); border-radius:
 section button { display: grid; gap: 4px; padding: 12px; }
 b { font-weight: 500; }
 [aria-pressed=true], [aria-current=true] { background: var(--accent-soft); color: var(--accent); }
+.reading { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.tabs { display: flex; overflow-x: auto; flex: none; border-bottom: 1px solid var(--line); }
+.tabs > div { display: flex; flex: none; align-items: center; border-right: 1px solid var(--line); }
+.tabs [aria-current=true] { box-shadow: inset 0 -2px var(--accent); }
+.tabs button:first-child { display: block; max-width: 180px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 12px; }
+.tabs svg { width: 14px; height: 14px; }
 article { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 article div { max-width: 820px; margin: auto; padding: 5% 6%; }
 h1 { font: 700 30px/1.45 var(--serif); margin: 14px 0 28px; }
