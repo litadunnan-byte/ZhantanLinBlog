@@ -119,10 +119,10 @@ public class ContentService {
             String relative = root.relativize(file).toString().replace('\\', '/');
             try {
                 String raw = Files.readString(file, StandardCharsets.UTF_8);
-                LocalDate modified = LocalDate.ofInstant(
-                        Files.getLastModifiedTime(file).toInstant(), ZoneId.systemDefault());
+                var modifiedAt = Files.getLastModifiedTime(file).toInstant();
+                LocalDate modified = LocalDate.ofInstant(modifiedAt, ZoneId.systemDefault());
                 MarkdownDocument document = parser.parse(raw, file.getFileName().toString(), modified, relative);
-                documents.add(document);
+                documents.add(new MarkdownDocument(document.post(), document.body(), document.updated(), modifiedAt));
             } catch (IOException e) {
                 log.warn("读取失败，已跳过 {}：{}", relative, e.getMessage());
             } catch (RuntimeException e) {

@@ -5,7 +5,7 @@ import { owner } from '../lib/profile'
 
 const props = defineProps<{ accountId: number, admin: boolean, review: boolean, name: string, pending: boolean, error: string }>()
 defineEmits(['logout'])
-type Note = { source: string, title: string, updated: string, visibility: 'PUBLIC' | 'PRIVATE', excerpt: string, body: string }
+type Note = { source: string, title: string, updated: string, modifiedAt: number, visibility: 'PUBLIC' | 'PRIVATE', excerpt: string, body: string }
 const views = { title: '纯标题', status: '时间状态', excerpt: '含摘要' }
 const view = ref<keyof typeof views>('status')
 const notes = ref<Note[]>([])
@@ -54,6 +54,7 @@ const focus = ref(false)
 const filters = [
   { key: '', name: '全部文章', icon: Library },
   { key: 'recent', name: '最近打开', icon: History },
+  { key: 'edited', name: '最近编辑', icon: PenLine },
   { key: 'favorites', name: '收藏', icon: Star },
   { key: 'PRIVATE', name: '私人笔记', icon: Lock },
   { key: 'PUBLIC', name: '公开文章', icon: Globe },
@@ -103,7 +104,12 @@ function toggle(path: string) {
   save()
 }
 let folderIds = new Map<string, string>()
+const edited = computed(() => [...notes.value]
+  .sort((a, b) => b.modifiedAt - a.modifiedAt || a.source.localeCompare(b.source))
+  .slice(0, 50))
+const editTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 function collection(key: string) {
+  if (key === 'edited') return edited.value
   if (key === 'recent') return recent.value.map(path => bySource.value.get(path)).filter((n): n is Note => !!n)
   if (key === 'favorites') return notes.value.filter(n => favorites.value.has(n.source))
   return key ? notes.value.filter(n => n.visibility === key) : notes.value
@@ -341,7 +347,7 @@ onUnmounted(() => {
         </div>
         <button v-for="n in results" :key="n.source" :title="n.source" :aria-current="active === n" @click="open(n)">
           <b><Star v-if="favorites.has(n.source)" class="marked" aria-label="已收藏" />{{ n.title }}</b>
-          <small v-if="view !== 'title'">{{ n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
+          <small v-if="view !== 'title'">{{ scope === 'edited' ? editTime.format(n.modifiedAt) : n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
           <span v-if="view === 'excerpt' && n.excerpt" class="excerpt">{{ n.excerpt }}</span>
         </button>
         <p v-if="!busy && !results.length">{{ failed ? '读取失败' : query ? '没有匹配的文章' : scope === 'favorites' ? '点击正文上方的星标即可收藏' : scope === 'recent' ? '暂无打开记录' : '暂无文章' }}</p>

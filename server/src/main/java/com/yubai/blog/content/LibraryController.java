@@ -28,7 +28,7 @@ class LibraryController {
         this.content = content;
     }
 
-    record Note(String source, String title, Visibility visibility, LocalDate updated, String excerpt, String body) {}
+    record Note(String source, String title, Visibility visibility, LocalDate updated, long modifiedAt, String excerpt, String body) {}
 
     @GetMapping
     @Access(roles = AccountService.Role.ADMIN)
@@ -45,7 +45,7 @@ class LibraryController {
     private List<Note> list(List<MarkdownDocument> documents) {
         return documents.stream()
                 .map(d -> new Note(d.post().source(), d.post().title(), d.post().visibility(),
-                        d.updated(), d.post().excerpt(), d.body()))
+                        d.updated(), d.modifiedAt().toEpochMilli(), d.post().excerpt(), d.body()))
                 .sorted(Comparator.comparing(Note::updated).reversed())
                 .toList();
     }
@@ -80,7 +80,7 @@ class LibraryController {
         db.update("""
                 INSERT INTO posts(owner_id, source_path, slug, title, article_date, source_modified_at)
                 VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id
-                """, id, post.source(), post.slug(), post.title(), post.date(), doc.updated().atStartOfDay());
+                """, id, post.source(), post.slug(), post.title(), post.date(), java.sql.Timestamp.from(doc.modifiedAt()));
         Long key = db.queryForObject("SELECT id FROM posts WHERE owner_id = ? AND BINARY source_path = ?",
                 Long.class, id, post.source());
         if (change.favorite() == null) {
