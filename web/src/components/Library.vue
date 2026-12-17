@@ -459,7 +459,56 @@ const renameError = ref('')
 const renaming = ref(false)
 const fileMenu = ref<HTMLElement>()
 const menuPath = ref('')
-const clipboard = ref<{ path: string, copy: boolean }>()
+const clipboard = ref<{ paths: string[], copy: boolean }>()
+const picked = ref(new Set<string>())
+const inList = ref(false)
+let anchor = ''
+const visiblePaths = computed(() => inList.value
+  ? results.value.map(n => n.source)
+  : rows.value.map(r => r.file?.source ?? r.node.path).filter(path => path !== '/'))
+watch([nav, list, focus], clearSelection)
+watch(visiblePaths, paths => {
+  const visible = new Set(paths)
+  for (const path of picked.value) if (!visible.has(path)) picked.value.delete(path)
+  if (!visible.has(anchor)) anchor = ''
+})
+function clearSelection() {
+  picked.value.clear()
+  anchor = ''
+}
+function choose(event: MouseEvent, path: string, listPane = false) {
+  if (inList.value !== listPane) clearSelection()
+  inList.value = listPane
+  const add = event.ctrlKey || event.metaKey
+  if (path === '/' || (!add && !event.shiftKey)) {
+    clearSelection()
+    if (path !== '/') anchor = path
+    const note = bySource.value.get(path)
+    if (note) open(note)
+    else filter('', path)
+    return
+  }
+  const paths = visiblePaths.value
+  const start = paths.indexOf(anchor)
+  if (event.shiftKey && start >= 0) {
+    if (!add) picked.value.clear()
+    const end = paths.indexOf(path)
+    for (const item of paths.slice(Math.min(start, end), Math.max(start, end) + 1)) picked.value.add(item)
+  } else {
+    anchor = path
+    if (picked.value.has(path)) picked.value.delete(path)
+    else picked.value.add(path)
+  }
+}
+function sources(path: string) {
+  if (!picked.value.has(path)) return [path]
+  return [...picked.value].filter(item => {
+    for (let dir = parentOf(item); dir !== '/'; dir = parentOf(dir)) {
+      if (picked.value.has(dir)) return false
+    }
+    return true
+  })
+}
 const dragging = ref('')
 const hoverFolder = ref('')
 let expandTimer: number | undefined
@@ -473,7 +522,7 @@ function canDrag(path: string) {
     (path.endsWith('/') || bySource.value.get(path)?.visibility === 'PRIVATE')
 }
 function startDrag(event: DragEvent, path: string) {
-  if (!event.dataTransfer || !canDrag(path)) {
+  if (!event.dataTransfer || !sources(path).every(canDrag)) {
     event.preventDefault()
     return
   }
@@ -491,8 +540,8 @@ function endDrag() {
   dragging.value = ''
 }
 function allowedTarget(path: string) {
-  const source = dragging.value
-  return !!source && !(source.endsWith('/') && path.startsWith(source)) && path !== parentOf(source)
+  return !!dragging.value && sources(dragging.value).every(source =>
+    !(source.endsWith('/') && path.startsWith(source)) && path !== parentOf(source))
 }
 function overFolder(event: DragEvent, path: string) {
   if (!dragging.value || !event.dataTransfer) return
@@ -512,13 +561,11 @@ function leaveFolder(event: DragEvent) {
 function dropFolder(event: DragEvent, path: string) {
   if (!dragging.value) return
   event.preventDefault()
-  if (allowedTarget(path)) transfer(dragging.value, false, path)
+  if (allowedTarget(path)) transfer(sources(dragging.value), false, path)
   endDrag()
 }
 const destination = ref('/')
 const action = ref<'rename' | 'move' | 'copy'>('rename')
-const targets = computed(() => ['/', ...directories.value].filter(dir =>
-  !oldPath.value.endsWith('/') || !dir.startsWith(oldPath.value)))
 function context(event: MouseEvent, path: string) {
   if (renaming.value || busy.value || matchMedia('(pointer: coarse), (hover: none)').matches) return
   event.preventDefault()
@@ -532,30 +579,32 @@ function context(event: MouseEvent, path: string) {
 }
 function capture(path: string, copy: boolean) {
   fileMenu.value?.hidePopover()
-  if (path !== '/') clipboard.value = { path, copy }
+  if (path !== '/') clipboard.value = { paths: sources(path), copy }
 }
-function transfer(path: string, copy: boolean, target: string) {
+function transfer(paths: string[], copy: boolean, target: string) {
   fileMenu.value?.hidePopover()
-  oldPath.value = path
+  if (renaming.value) return
   action.value = copy ? 'copy' : 'move'
   destination.value = target
   renameError.value = ''
-  void rename()
+  void rename(paths)
 }
 function paste(path: string) {
   if (!clipboard.value) return
   const parent = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1) || '/'
-  transfer(clipboard.value.path, clipboard.value.copy, parent)
+  transfer(clipboard.value.paths, clipboard.value.copy, parent)
 }
 function fileKey(event: KeyboardEvent, path: string) {
   if (renaming.value) return
+  if (event.key === 'Escape') return clearSelection()
+  if (event.key === 'F2' && picked.value.size > 1 && picked.value.has(path)) return
   if (event.key === 'F2') return beginRename(event, path)
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
   const key = event.key.toLowerCase()
   if (!['c','x','v'].includes(key)) return
   event.preventDefault()
   if (key === 'v') paste(path)
-  else capture(path, key === 'c')
+  else capture(picked.value.values().next().value ?? path, key === 'c')
 }
 function beginRename(event: Event, path: string) {
   fileMenu.value?.hidePopover()
@@ -569,10 +618,10 @@ function beginRename(event: Event, path: string) {
   renameDialog.value?.showModal()
   nextTick(() => renameField.value?.select())
 }
-async function rename() {
+async function rename(paths = [oldPath.value]) {
   const moving = action.value !== 'rename'
   if (renaming.value || (!moving && !newName.value.trim())) return
-  if (moving && !targets.value.includes(destination.value)) {
+  if (moving && paths.some(path => path.endsWith('/') && destination.value.startsWith(path))) {
     renameError.value = '不能放入自身或子目录，请另选目录。'
     return
   }
@@ -581,50 +630,56 @@ async function rename() {
     return
   }
   renaming.value = true
-  const source = oldPath.value
+  let completed = 0
   try {
     await queue
-    const response = await fetch(moving ? '/api/library/transfer' : '/api/library/rename', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
-      body: JSON.stringify(moving ? { source, destination: destination.value, copy: action.value === 'copy' } : { source, name: newName.value.trim() }),
-    })
-    if (!response.ok) {
-      renameError.value = response.status === 409 ? '名称已存在或文件有变化，请检查后重试。'
-        : response.status === 403 ? '此次操作涉及公开文章，暂不支持。'
-        : response.status === 422 ? '目录包含非 Markdown 文件，无法完整复制。'
-        : response.status === 400 ? '名称或目标目录无效。' : '操作失败，请刷新后重试。'
-      return
-    }
-    const target = await response.text()
-    if (moving) {
-      unfolded.value.add(destination.value)
-      if (action.value === 'copy') {
-        await load()
-        filter('', destination.value)
-        renameDialog.value?.close()
+    for (const source of paths) {
+      const response = await fetch(moving ? '/api/library/transfer' : '/api/library/rename', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+        body: JSON.stringify(moving ? { source, destination: destination.value, copy: action.value === 'copy' } : { source, name: newName.value.trim() }),
+      })
+      if (!response.ok) {
+        renameError.value = response.status === 409 ? '名称已存在或文件有变化，请检查后重试。'
+          : response.status === 403 ? '此次操作涉及公开文章，暂不支持。'
+          : response.status === 422 ? '目录包含非 Markdown 文件，无法完整复制。'
+          : response.status === 400 ? '名称或目标目录无效。' : '操作失败，请刷新后重试。'
         return
       }
+      const target = await response.text()
+      completed++
+      if (action.value === 'copy') continue
+      function remap(path: string) {
+        return path === source || (source.endsWith('/') && path.startsWith(source))
+          ? target + path.slice(source.length) : path
+      }
+      const clip = clipboard.value
+      if (clip) {
+        clip.paths = clip.paths.filter(p => clip.copy || remap(p) === p).map(remap)
+        if (!clip.paths.length) clipboard.value = undefined
+      }
+      drafts.value = []
+      tabs.value = tabs.value.map(remap)
+      selected.value = remap(selected.value)
+      folder.value = remap(folder.value)
+      unfolded.value = new Set([...unfolded.value].map(remap))
+      for (const [path, y] of [...positions]) {
+        positions.delete(path)
+        positions.set(remap(path), y)
+      }
     }
-    if (clipboard.value?.path === source || (source.endsWith('/') && clipboard.value?.path.startsWith(source))) clipboard.value = undefined
-    function remap(path: string) {
-      return path === source || (source.endsWith('/') && path.startsWith(source))
-        ? target + path.slice(source.length) : path
-    }
-    drafts.value = []
-    tabs.value = tabs.value.map(remap)
-    selected.value = remap(selected.value)
-    folder.value = remap(folder.value)
-    unfolded.value = new Set([...unfolded.value].map(remap))
-    for (const [path, y] of [...positions]) {
-      positions.delete(path)
-      positions.set(remap(path), y)
-    }
-    await load()
-    if (moving) filter('', destination.value)
     renameDialog.value?.close()
   } catch {
     renameError.value = '无法确认结果，请刷新查看。'
   } finally {
+    if (renameError.value && paths.length > 1) {
+      renameError.value = '已完成 ' + completed + '/' + paths.length + '，在「' + paths[completed] + '」处停止。' + renameError.value
+    }
+    if (completed) {
+      clearSelection()
+      if (moving) unfolded.value.add(destination.value)
+      await load()
+      if (moving && !renameError.value) filter('', destination.value)
+    }
     renaming.value = false
   }
 }
@@ -661,6 +716,10 @@ onUnmounted(() => {
       <strong>{{ admin ? '知识库' : '创作中心' }}</strong>
       <button title="刷新文件" :disabled="busy" @click="load"><RefreshCw /></button>
       <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
+      <div v-if="picked.size" class="clip selection">
+        <span>已选 {{ picked.size }} 项</span>
+        <button aria-label="取消选择" @click="clearSelection"><X /></button>
+      </div>
       <div ref="profile" class="profile" @keydown.esc="expanded = false; trigger?.focus()">
         <button ref="trigger" :aria-label="name + '的个人菜单'" :aria-expanded="expanded" @click="expanded = !expanded">
           <img v-if="admin && owner.avatar" :src="owner.avatar" alt="" /><CircleUserRound v-else />
@@ -683,12 +742,12 @@ onUnmounted(() => {
         <button @click="capture(menuPath, false)">剪切 <small>Ctrl+X</small></button>
       </template>
       <button :disabled="!clipboard" @click="paste(menuPath)">粘贴 <small>Ctrl+V</small></button>
-      <template v-if="menuPath !== '/'">
+      <template v-if="menuPath !== '/' && (!picked.has(menuPath) || picked.size === 1)">
         <button @click="beginRename($event, menuPath)">重命名 <small>F2</small></button>
       </template>
     </div>
     <dialog ref="renameDialog" aria-labelledby="rename-title" @cancel="renaming && $event.preventDefault()">
-      <form @submit.prevent="rename">
+      <form @submit.prevent="rename()">
         <b id="rename-title">{{ oldPath.endsWith('/') ? '重命名文件夹' : '重命名文件' }}</b>
         <small>{{ oldPath }}</small>
         <input ref="renameField" v-model="newName" required maxlength="160" aria-label="新名称" :readonly="renaming" />
@@ -737,7 +796,7 @@ onUnmounted(() => {
           </button>
         </div>
         <div v-if="clipboard" class="clip">
-          <span :title="clipboard.path">{{ clipboard.copy ? '已复制' : '待移动' }} · {{ clipboard.path }}</span>
+          <span :title="clipboard.paths.join('\n')" >{{ clipboard.copy ? '已复制' : '待移动' }} · {{ clipboard.paths.length === 1 ? clipboard.paths[0] : clipboard.paths.length + ' 项' }}</span>
           <button aria-label="清空剪贴板" @click="clipboard = undefined"><X /></button>
         </div>
         <div v-for="{ node, depth, file } in rows" :key="file?.source ?? node.path"
@@ -748,7 +807,7 @@ onUnmounted(() => {
           <template v-if="file">
             <i aria-hidden="true" />
             <button :draggable="canDrag(file.source)" @dragstart="startDrag($event, file.source)" @dragend="endDrag"
-              :title="file.source" @contextmenu="context($event, file.source)" @keydown="fileKey($event, file.source)" :aria-current="highlightFile && selected === file.source" @click="open(file)">
+              :title="file.source" @contextmenu="context($event, file.source)" @keydown="fileKey($event, file.source)" :aria-current="!picked.size && highlightFile && selected === file.source" :class="{ picked: picked.has(file.source) }" @click="choose($event, file.source)">
               <FileText /><span>{{ file.source.split('/').pop() }}</span>
             </button>
           </template>
@@ -759,8 +818,8 @@ onUnmounted(() => {
             </button>
             <i v-else />
             <button :draggable="canDrag(node.path)" @dragstart="startDrag($event, node.path)" @dragend="endDrag"
-              class="folder-name" :title="node.path" @contextmenu="context($event, node.path)" @keydown="fileKey($event, node.path)" :aria-pressed="!highlightFile && folder === node.path"
-              @click="filter('', node.path)" @dblclick="toggle(node.path)">
+              class="folder-name" :title="node.path" @contextmenu="context($event, node.path)" @keydown="fileKey($event, node.path)" :aria-pressed="!picked.size && !highlightFile && folder === node.path"
+              :class="{ picked: picked.has(node.path) }" @click="choose($event, node.path)" @dblclick.exact="toggle(node.path)">
               <Folder /><span>{{ node.name }}</span>
             </button>
             <button class="add-note" :title="'在' + node.name + '中新建'" :disabled="creating"
@@ -791,7 +850,7 @@ onUnmounted(() => {
           {{ category || '#' + tag }}<X />
         </button>
         <button v-for="n in results" :key="n.source" :draggable="canDrag(n.source)"
-          @dragstart="startDrag($event, n.source)" @dragend="endDrag" @contextmenu="context($event, n.source)" @keydown="fileKey($event, n.source)" :title="n.source" :aria-current="active === n" @click="open(n)">
+          @dragstart="startDrag($event, n.source)" @dragend="endDrag" @contextmenu="context($event, n.source)" @keydown="fileKey($event, n.source)" :title="n.source" :aria-current="!picked.size && active === n" :class="{ picked: picked.has(n.source) }" @click="choose($event, n.source, true)">
           <b><Star v-if="favorites.has(n.source)" class="marked" aria-label="已收藏" />{{ n.title }}</b>
           <small v-if="view !== 'title'">{{ scope === 'edited' ? editTime.format(n.modifiedAt) : n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
           <span v-if="view === 'excerpt' && n.excerpt" class="excerpt">{{ n.excerpt }}</span>
@@ -880,6 +939,9 @@ summary { padding: 8px 9px; cursor: pointer; font-weight: 500; }
 .tags button { width: auto; max-width: 100%; border: 1px solid var(--line); padding: 5px 7px; font-size: 13px; }
 section .facet-clear { display: flex; justify-content: space-between; padding: 7px 10px; background: var(--accent-soft); color: var(--accent); }
 .clip { display: flex; align-items: center; font-size: 12px; color: var(--muted); }
+.selection { white-space: nowrap; }
+.panes button.picked { box-shadow: inset 3px 0 var(--accent); background: var(--accent-soft); color: var(--accent); }
+.entry, section > button { user-select: none; }
 .clip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .clip button { width: auto; margin-left: auto; padding: 5px; }
 .tree-heading, .entry { display: flex; align-items: center; }
