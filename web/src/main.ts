@@ -8,6 +8,11 @@ async function mount() {
     return
   }
 
+  if (path === '/workspace') {
+    createApp((await import('./components/LoginPage.vue')).default, { workspace: true }).mount('#app')
+    return
+  }
+
   if (__LOGIN_DIGEST__ && crypto.subtle && /^\/[a-f0-9]{32}\/[a-f0-9]{32}$/.test(path)) {
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(path))
     const digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')

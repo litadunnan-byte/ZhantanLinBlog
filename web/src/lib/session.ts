@@ -30,6 +30,18 @@ export function useSession() {
     }
   }
 
+  async function logout() {
+    request?.abort()
+    pending.value = true
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST', headers: { 'X-Blog-Request': '1' } })
+      if (!response.ok) throw new Error()
+      changed()
+    } finally {
+      pending.value = false
+    }
+  }
+
   function changed(identity?: Identity) {
     account.value = identity
     unavailable.value = false
@@ -51,5 +63,5 @@ export function useSession() {
     window.removeEventListener('focus', check)
     window.removeEventListener('pageshow', check)
   })
-  return { account, checking, pending, unavailable, changed, cancelCheck: () => request?.abort() }
+  return { account, checking, pending, unavailable, changed, logout, cancelCheck: () => request?.abort() }
 }

@@ -5,7 +5,8 @@ import { mode, modes, selectMode, syncTheme, system } from '../lib/theme'
 
 import { useSession } from '../lib/session'
 
-const { account, checking, pending, unavailable: offline, changed, cancelCheck } = useSession()
+const props = defineProps<{ workspace?: boolean }>()
+const { logout: endSession, account, checking, pending, unavailable: offline, changed, cancelCheck } = useSession()
 const username = ref('')
 const password = ref('')
 const code = ref('')
@@ -20,7 +21,7 @@ watch(account, identity => {
     username.value = password.value = code.value = error.value = ''
     needsCode.value = remember.value = visible.value = false
   }
-  const title = identity ? (identity.role === 'ADMIN' ? '知识库' : '创作中心') : '登录知识库'
+  const title = identity ? (identity.role === 'ADMIN' ? '知识库' : '创作中心') : props.workspace ? '页面不存在' : '登录知识库'
   document.title = title + ' · 米诺瓦尔的法师塔'
 }, { immediate: true })
 
@@ -58,17 +59,12 @@ async function submit() {
 }
 
 async function logout() {
-  cancelCheck()
-  pending.value = true
   error.value = ''
   try {
-    const response = await fetch('/api/auth/logout', { method: 'POST', headers: { 'X-Blog-Request': '1' } })
-    if (!response.ok) throw new Error()
-    changed()
+    await endSession()
+    if (props.workspace) location.replace('/')
   } catch {
     error.value = '退出未完成，请重试。'
-  } finally {
-    pending.value = false
   }
 }
 
@@ -101,6 +97,7 @@ onBeforeUnmount(() => {
         <p v-if="error || offline" role="alert">{{ error || unavailable }}</p>
         <button class="primary" :disabled="pending" @click="logout"><LogOut :size="17" />退出登录</button>
       </section>
+      <p v-else-if="workspace" role="status">404 · 页面不存在</p>
       <form v-else method="post" @submit.prevent="submit">
         <h1>登录知识库</h1>
         <label for="login-name">用户名</label>
