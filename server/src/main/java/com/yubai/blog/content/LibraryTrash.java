@@ -33,6 +33,121 @@ class LibraryTrash {
 
     record Entry(String path, String deletedAt) {}
 
+    record Item(UUID id, String path, String deletedAt) {}
+
+    private Item readItem(Path bin, UUID id) throws IOException {
+        Path entry = bin.resolve(id.toString());
+        Path metadata = entry.resolve("entry.json");
+        if (!Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) || !entry.toRealPath().equals(entry)
+                || !Files.isRegularFile(metadata, LinkOption.NOFOLLOW_LINKS))
+            throw new ResponseStatusException(NOT_FOUND);
+        Entry info = json.readValue(Files.readString(metadata), Entry.class);
+        if (info.path() == null || info.deletedAt() == null) throw new ResponseStatusException(CONFLICT);
+        String relative = info.path().endsWith("/") ? info.path().substring(0, info.path().length() - 1) : info.path();
+        for (String part : relative.split("/", -1)) PrivateDraftController.validate(part);
+        return new Item(id, info.path(), info.deletedAt());
+    }
+
+    List<Item> list(Path bin) throws IOException {
+        var items = new ArrayList<Item>();
+        try (var entries = Files.newDirectoryStream(bin)) {
+            for (Path entry : entries) {
+                if (!Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) || !entry.toRealPath().equals(entry)
+                        || Files.notExists(entry.resolve("original"), LinkOption.NOFOLLOW_LINKS)) continue;
+                UUID id;
+                try {
+                    id = UUID.fromString(entry.getFileName().toString());
+                } catch (IllegalArgumentException ignored) {
+                    continue;
+                }
+                items.add(readItem(bin, id));
+            }
+        }
+        items.sort(Comparator.comparing(Item::deletedAt).reversed().thenComparing(Item::path));
+        return items;
+    }
+
+    private record Step(Path source, Path target) {}
+
+    private Path restoreInto(Path source, Path target, Deque<Step> undo) throws IOException {
+        boolean folder = Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS);
+        if (folder && Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+            if (!target.toRealPath().equals(target)) throw new ResponseStatusException(CONFLICT);
+            try (var children = Files.list(source)) {
+                for (Path child : children.sorted().toList())
+                    restoreInto(child, target.resolve(child.getFileName()), undo);
+            }
+            Files.delete(source); // 只删除已经合并完毕的空目录
+            undo.push(new Step(source, null));
+        } else {
+            String name = target.getFileName().toString();
+            String stem = folder ? name : name.substring(0, name.length() - 3);
+            for (int i = 2; Files.exists(target, LinkOption.NOFOLLOW_LINKS); i++)
+                target = target.resolveSibling(stem + " " + i + name.substring(stem.length()));
+            Files.move(source, target);
+            undo.push(new Step(source, target));
+        }
+        return target;
+    }
+
+    String restore(Path root, Path bin, UUID id) throws IOException {
+        Item item = readItem(bin, id);
+        Path entry = bin.resolve(id.toString());
+        Path original = entry.resolve("original");
+        boolean folder = item.path().endsWith("/");
+        String[] parts = item.path().split("/");
+        String name = parts[parts.length - 1];
+        if (folder ? !Files.isDirectory(original, LinkOption.NOFOLLOW_LINKS)
+                   : !Files.isRegularFile(original, LinkOption.NOFOLLOW_LINKS))
+            throw new ResponseStatusException(CONFLICT);
+        // 回收站内容可能在应用外被修改，恢复前重新检查整棵目录。
+        try (var walk = Files.walk(original)) {
+            for (Path file : walk.toList()) {
+                if (Files.isSymbolicLink(file) || !file.toRealPath().equals(file))
+                    throw new ResponseStatusException(FORBIDDEN);
+                String leaf = file.equals(original) ? name : file.getFileName().toString();
+                if (leaf.startsWith(".")) throw new ResponseStatusException(FORBIDDEN);
+                if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) continue;
+                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                        || !leaf.toLowerCase(Locale.ROOT).endsWith(".md"))
+                    throw new ResponseStatusException(CONFLICT);
+                String path = folder ? item.path() + original.relativize(file).toString().replace('\\', '/') : item.path();
+                if (parser.parse(Files.readString(file), leaf, LocalDate.now(), path).post().visibility() != Visibility.PRIVATE)
+                    throw new ResponseStatusException(FORBIDDEN);
+            }
+        }
+        Path parent = root;
+        for (int i = 0; i < parts.length - 1; i++) {
+            parent = parent.resolve(parts[i]);
+            if (Files.notExists(parent, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(parent);
+            if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS) || !parent.toRealPath().equals(parent))
+                throw new ResponseStatusException(CONFLICT);
+        }
+        Path target;
+        var undo = new ArrayDeque<Step>();
+        try {
+            target = restoreInto(original, parent.resolve(name), undo);
+        } catch (IOException | RuntimeException ex) {
+            for (Step step : undo) {
+                try {
+                    if (step.target() == null) Files.createDirectory(step.source());
+                    else Files.move(step.target(), step.source());
+                } catch (IOException rollback) {
+                    ex.addSuppressed(rollback);
+                }
+            }
+            throw new ResponseStatusException(CONFLICT, null, ex);
+        }
+        try {
+            Files.delete(entry.resolve("entry.json"));
+            Files.delete(entry);
+        } catch (IOException cleanup) {
+            // 原件已恢复，列表会跳过没有 original 的残留目录。
+            System.getLogger(LibraryTrash.class.getName()).log(System.Logger.Level.WARNING, "回收站元数据清理失败 " + id);
+        }
+        return root.relativize(target).toString().replace('\\', '/') + (folder ? "/" : "");
+    }
+
     void move(long owner, Path root, Path bin, List<Path> sources,
               PrivateDraftController.TrashRequest request) throws IOException {
         Set<String> files = new HashSet<>();

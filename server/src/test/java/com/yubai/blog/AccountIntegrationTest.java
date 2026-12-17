@@ -185,6 +185,85 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void restoreOnlyOwnPrivateItemsWithoutOverwriting(@Autowired MockMvc mvc) throws Exception {
+        var session = new MockHttpSession();
+        var author = accounts.createAuthor(admin(), login, "恢复测试", password, true);
+        session.setAttribute("accountId", author.id());
+        session.setAttribute("version", accounts.activeAccount(author.id()).orElseThrow().sessionVersion());
+        var root = Files.createDirectories(directory.resolve(".authors/" + author.id()));
+        var parent = Files.createDirectory(root.resolve("parent"));
+        Files.writeString(parent.resolve("memo.md"), "old");
+        Files.writeString(Files.createDirectory(root.resolve("box")).resolve("nested.md"), "inside");
+        String url = "/api/library/trash";
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content("""
+                        {"paths":["parent/memo.md","box/"],"files":["parent/memo.md","box/nested.md"]}
+                        """)).andExpect(status().isNoContent());
+        Files.delete(parent);
+        Files.writeString(Files.createDirectory(root.resolve("box")).resolve("nested.md"), "existing");
+        var result = mvc.perform(get(url).session(session)).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].path").value("box/")).andExpect(jsonPath("$[1].deletedAt").isString())
+                .andReturn();
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var items = mapper.readTree(result.getResponse().getContentAsByteArray());
+        var other = new MockHttpSession();
+        other.setAttribute("accountId", admin());
+        other.setAttribute("version", accounts.activeAccount(admin()).orElseThrow().sessionVersion());
+        String restore = url + "/restore";
+        String box = mapper.writeValueAsString(java.util.Map.of("id", items.get(0).get("id")));
+        String memo = mapper.writeValueAsString(java.util.Map.of("id", items.get(1).get("id")));
+        mvc.perform(post(restore).session(other).header("X-Blog-Request","1").contentType("application/json")
+                .content(box)).andExpect(status().isNotFound());
+        mvc.perform(post(restore).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(box)).andExpect(status().isOk()).andExpect(content().string("box/"));
+        assertThat(Files.readString(root.resolve("box/nested 2.md"))).isEqualTo("inside");
+        assertThat(Files.readString(root.resolve("box/nested.md"))).isEqualTo("existing");
+        var original = directory.resolve(".trash/" + author.id() + "/" + items.get(1).get("id").asText() + "/original");
+        Files.writeString(original, "---\nvisibility: public\n---\nexternal");
+        mvc.perform(post(restore).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(memo)).andExpect(status().isForbidden());
+        Files.writeString(original, "old");
+        mvc.perform(post(restore).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(memo)).andExpect(status().isOk()).andExpect(content().string("parent/memo.md"));
+        assertThat(Files.readString(parent.resolve("memo.md"))).isEqualTo("old");
+        mvc.perform(get(url).session(session)).andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
+    void restoreFolderAfterRestoringOneVolume(@Autowired MockMvc mvc) throws Exception {
+        var author = accounts.createAuthor(admin(), login, "目录合并", password, true);
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", author.id());
+        session.setAttribute("version", accounts.activeAccount(author.id()).orElseThrow().sessionVersion());
+        var root = Files.createDirectories(directory.resolve(".authors/" + author.id()));
+        var folder = Files.createDirectory(root.resolve("利斯塔"));
+        for (String name : java.util.List.of("第一卷", "第二卷", "第三卷", "总纲"))
+            Files.writeString(folder.resolve(name + ".md"), name);
+        String url = "/api/library/trash";
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var volumes = java.util.List.of("利斯塔/第三卷.md", "利斯塔/第二卷.md", "利斯塔/第一卷.md");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(java.util.Map.of("paths", volumes, "files", volumes))))
+                .andExpect(status().isNoContent());
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content("""
+                        {"paths":["利斯塔/"],"files":["利斯塔/总纲.md"]}
+                        """)).andExpect(status().isNoContent());
+        var items = mapper.readTree(mvc.perform(get(url).session(session)).andReturn().getResponse().getContentAsByteArray());
+        var ids = new java.util.HashMap<String,String>();
+        items.forEach(item -> ids.put(item.get("path").asText(), item.get("id").asText()));
+        for (String path : java.util.List.of("利斯塔/第三卷.md", "利斯塔/")) {
+            mvc.perform(post(url + "/restore").session(session).header("X-Blog-Request","1").contentType("application/json")
+                    .content(mapper.writeValueAsBytes(java.util.Map.of("id", ids.get(path)))))
+                    .andExpect(status().isOk());
+            assertThat(Files.readString(folder.resolve("第三卷.md"))).isEqualTo("第三卷");
+        }
+        assertThat(Files.readString(folder.resolve("总纲.md"))).isEqualTo("总纲");
+        assertThat(root.resolve("利斯塔 2")).doesNotExist();
+        mvc.perform(get(url).session(session)).andExpect(jsonPath("$.length()").value(2));
+    }
+
+    @Test
     void transferPrivateNotes(@Autowired MockMvc mvc) throws Exception {
         var session = new MockHttpSession();
         long id = admin();

@@ -100,6 +100,28 @@ class PrivateDraftController {
         return parent;
     }
 
+    private Path trashBin(AccountService.Account user) throws IOException {
+        return authorDirectory(authorDirectory(properties.resolvedContentDir().toRealPath(), ".trash"),
+                Long.toString(user.id()));
+    }
+
+    @GetMapping("/api/library/trash")
+    @Access(roles = {ADMIN, AUTHOR})
+    public synchronized java.util.List<LibraryTrash.Item> trashItems(
+            @RequestAttribute("currentAccount") AccountService.Account user) throws IOException {
+        return trash.list(trashBin(user));
+    }
+
+    record Restore(UUID id) {}
+
+    @PostMapping("/api/library/trash/restore")
+    @Access(roles = {ADMIN, AUTHOR})
+    public synchronized String restore(@RequestAttribute("currentAccount") AccountService.Account user,
+                                       @RequestBody Restore input) throws IOException {
+        if (input.id() == null) throw new ResponseStatusException(BAD_REQUEST);
+        return trash.restore(resolveFolder(user, ""), trashBin(user), input.id());
+    }
+
     record TrashRequest(java.util.List<String> paths, java.util.Set<String> files) {}
 
     @PostMapping("/api/library/trash")
@@ -126,9 +148,7 @@ class PrivateDraftController {
                 throw new ResponseStatusException(BAD_REQUEST);
             sources.add(source);
         }
-        Path bin = authorDirectory(authorDirectory(properties.resolvedContentDir().toRealPath(), ".trash"),
-                Long.toString(user.id()));
-        trash.move(user.id(), root, bin, sources, input);
+        trash.move(user.id(), root, trashBin(user), sources, input);
     }
 
     record Transfer(String source, String destination, boolean copy) {}
@@ -322,7 +342,7 @@ class PrivateDraftController {
         return path;
     }
 
-    private static void validate(String part) {
+    static void validate(String part) {
         if (part.isBlank() || part.startsWith(".") || part.endsWith(".") || !part.equals(part.strip())
                 || part.matches("(?s).*[\\p{Cc}<>:\"/\\\\|?*].*")
                 || part.matches("(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\..*)?")) {

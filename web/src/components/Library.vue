@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, watch, onMounted, onUnmounted, ref } from 'vue'
-import { History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, FolderPlus, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
+import { Trash2, History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, FolderPlus, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { buildTree as categoryTree, categoryPath, includesCategory, type Branch as Category } from '../lib/catalog'
 import NotePreview from './NotePreview.vue'
+import LibraryTrash from './LibraryTrash.vue'
 import DraftEditor from './DraftEditor.vue'
 import { owner } from '../lib/profile'
 
@@ -610,6 +611,7 @@ function paste(path: string) {
   const parent = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1) || '/'
   transfer(clipboard.value.paths, clipboard.value.copy, parent)
 }
+const bin = ref<InstanceType<typeof LibraryTrash>>()
 const trashDialog = ref<HTMLDialogElement>()
 const trashPaths = ref<string[]>([])
 const trashFiles = ref<string[]>([])
@@ -822,6 +824,7 @@ onUnmounted(() => {
       </template>
       <button v-if="menuPath !== '/'" class="danger" @click="askTrash(menuPath)">移入回收站 <small>Delete</small></button>
     </div>
+    <LibraryTrash ref="bin" :reload="load" />
     <dialog ref="trashDialog" aria-labelledby="trash-title" @cancel="renaming && $event.preventDefault()">
       <form @submit.prevent="moveToTrash">
         <strong id="trash-title">移入回收站？</strong>
@@ -857,6 +860,7 @@ onUnmounted(() => {
         <button v-for="f in filters" :key="f.key" :aria-pressed="!highlightFile && !folder && !category && !tag && scope === f.key" @click="filter(f.key)">
           <component :is="f.icon" />{{ f.name }}<small>{{ collection(f.key).length }}</small>
         </button>
+        <button class="open-bin" :disabled="busy" @click="bin?.open()"><Trash2 />回收站</button>
         <details class="facets">
           <summary>分类</summary>
           <div v-for="{ node, depth } in categoryRows" :key="node.path" class="entry"
@@ -993,6 +997,7 @@ onUnmounted(() => {
 .file-menu button:disabled { opacity: .5; cursor: default; }
 .transfer-error { display: flex; align-items: center; justify-content: center; margin: 0; background: var(--surface); }
 dialog { margin: auto; width: min(380px, 92vw); padding: 22px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--bg); }
+@media (pointer: coarse), (hover: none) { nav button.open-bin { display: none; } }
 .trash-paths { margin: 0; padding-left: 20px; max-height: 28vh; overflow: auto; color: var(--muted); }
 button.danger { color: light-dark(#ae332c, #ff938b); }
 form button.danger { background: color-mix(in srgb, currentColor 10%, transparent); }
