@@ -67,6 +67,36 @@ class LibraryTrash {
         return items;
     }
 
+    void purge(Path bin, UUID id) throws IOException {
+        Item item = readItem(bin, id);
+        Path entry = bin.resolve(id.toString());
+        Path original = entry.resolve("original");
+        if (item.path().endsWith("/") ? !Files.isDirectory(original, LinkOption.NOFOLLOW_LINKS)
+                : !Files.isRegularFile(original, LinkOption.NOFOLLOW_LINKS))
+            throw new ResponseStatusException(CONFLICT);
+        // 只清理选中项的原件和清单。检查每层目录后才进入，避免跟随链接或联接点。
+        var pending = new ArrayDeque<>(List.of(original));
+        var removal = new ArrayDeque<Path>();
+        while (!pending.isEmpty()) {
+            Path path = pending.pop();
+            if (Files.isSymbolicLink(path) || !path.toRealPath().equals(path)
+                    || path.getFileName().toString().startsWith("."))
+                throw new ResponseStatusException(CONFLICT);
+            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+                try (var children = Files.newDirectoryStream(path)) {
+                    children.forEach(pending::push);
+                }
+            } else if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+                    || !(path.equals(original) ? item.path() : path.toString()).toLowerCase(Locale.ROOT).endsWith(".md")) {
+                throw new ResponseStatusException(CONFLICT);
+            }
+            removal.push(path);
+        }
+        for (Path path : removal) Files.delete(path);
+        Files.delete(entry.resolve("entry.json"));
+        Files.delete(entry);
+    }
+
     private record Step(Path source, Path target) {}
 
     private Path restoreInto(Path source, Path target, Deque<Step> undo) throws IOException {

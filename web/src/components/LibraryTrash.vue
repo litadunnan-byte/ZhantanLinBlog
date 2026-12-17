@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { FileText, Folder, X } from 'lucide-vue-next'
 
 type Item = { id: string, path: string, deletedAt: string }
@@ -30,6 +30,51 @@ async function open() {
   }
 }
 defineExpose({ open })
+
+const selected = computed(() => items.value.filter(item => picked.value.includes(item.id)))
+const confirmDialog = ref<HTMLDialogElement>()
+const pending = ref<Item[]>([])
+const clearing = ref(false)
+const phrase = computed(() => clearing.value ? '清空回收站' : '永久删除')
+const typed = ref('')
+const confirmed = computed(() => typed.value === phrase.value)
+
+function askPurge(batch: Item[], all = false) {
+  if (busy.value || !batch.length) return
+  pending.value = [...batch]
+  typed.value = ''
+  clearing.value = all
+  confirmDialog.value?.showModal()
+}
+
+async function purge() {
+  if (busy.value || !confirmed.value || !pending.value.length) return
+  busy.value = true
+  notice.value = error.value = ''
+  let completed = 0
+  try {
+    for (const item of pending.value) {
+      const response = await fetch('/api/library/trash/purge', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+        body: JSON.stringify({ id: item.id }),
+      })
+      if (response.status !== 204) {
+        error.value = '在「' + item.path + '」处停止，请重新打开回收站检查内容。'
+        break
+      }
+      items.value = items.value.filter(row => row.id !== item.id)
+      picked.value = picked.value.filter(id => id !== item.id)
+      completed++
+    }
+  } catch {
+    error.value = '连接中断，请重新打开回收站检查结果。'
+  } finally {
+    if (completed) notice.value = '已永久删除 ' + completed + ' 项。'
+    busy.value = false
+    confirmDialog.value?.close()
+    pending.value = []
+  }
+}
 
 async function restore(batch: Item[]) {
   if (busy.value || !batch.length) return
@@ -80,9 +125,10 @@ async function restore(batch: Item[]) {
         <label><input type="checkbox" :disabled="busy" :checked="picked.length === items.length"
           :indeterminate="!!picked.length && picked.length < items.length"
           @change="picked = picked.length === items.length ? [] : items.map(i => i.id)" />全选</label>
-        <button :disabled="busy || !picked.length" @click="restore(items.filter(i => picked.includes(i.id)))">
+        <button :disabled="busy || !picked.length" @click="restore([...selected])">
           恢复所选（{{ picked.length }}）
         </button>
+        <button class="danger" :disabled="busy || !picked.length" @click="askPurge(selected)">永久删除所选</button>
       </div>
       <ul>
         <li v-for="item in items" :key="item.id">
@@ -93,20 +139,53 @@ async function restore(batch: Item[]) {
           </label>
           <time :datetime="item.deletedAt">{{ dates.format(new Date(item.deletedAt)) }}</time>
           <button :disabled="busy" @click="restore([item])">恢复</button>
+          <button class="danger" :disabled="busy" @click="askPurge([item])">永久删除</button>
         </li>
       </ul>
-      <small>恢复到原位置，缺失目录会自动创建，同名文件夹合并，同名文件添加序号。</small>
+      <footer>
+        <small>恢复时自动补建目录，同名文件夹合并，同名文件添加序号。</small>
+        <button class="danger" :disabled="busy" @click="askPurge(items, true)">清空回收站</button>
+      </footer>
     </template>
     <p v-else-if="!error" class="empty">{{ busy ? '正在加载…' : '回收站为空' }}</p>
+    <dialog ref="confirmDialog" class="confirm" aria-labelledby="purge-title" @cancel="busy && $event.preventDefault()">
+      <h2 id="purge-title">{{ phrase }}？</h2>
+      <p>以下 {{ pending.length }} 项及其全部内容将被永久删除，无法恢复。</p>
+      <ul>
+        <li v-for="item in pending" :key="item.id">
+          <span>{{ item.path }}</span><time>{{ dates.format(new Date(item.deletedAt)) }}</time>
+        </li>
+      </ul>
+      <label for="purge-input">请输入「{{ phrase }}」以确认</label>
+      <input id="purge-input" v-model="typed" autofocus autocomplete="off" :disabled="busy" />
+      <footer>
+        <button :disabled="busy" @click="confirmDialog?.close()">取消</button>
+        <button class="danger" :disabled="busy || !confirmed" @click="purge">{{ busy ? '正在删除…' : '确认' + phrase }}</button>
+      </footer>
+    </dialog>
   </dialog>
 </template>
 
 <style scoped>
-dialog.bin {
+dialog.bin, dialog.confirm {
   width: min(680px, 94vw); margin: auto; padding: 20px; border: 1px solid var(--line);
   border-radius: 12px; background: var(--bg); color: var(--ink); overflow-wrap: anywhere;
 }
-.bin::backdrop { background: #1116; }
+dialog.confirm { width: min(460px, 90vw); }
+footer, .confirm li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#purge-input {
+  box-sizing: border-box; width: 100%; margin: 8px 0 16px; padding: 9px 10px;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 6px;
+}
+#purge-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.confirm footer { justify-content: flex-end; }
+.confirm span { min-width: 0; }
+.tools { flex-wrap: wrap; }
+button { white-space: nowrap; }
+button.danger { background: transparent; color: light-dark(#ae332c, #ff938b); }
+.confirm button.danger { background: #ae332c; color: white; }
+.confirm button.danger:hover:enabled { background: #94251f; }
+.bin::backdrop, .confirm::backdrop { background: #1116; }
 header, .tools, li, label, button { display: flex; align-items: center; gap: 10px; }
 header, .tools { justify-content: space-between; }
 h2 { margin: 0; font-size: 18px; }

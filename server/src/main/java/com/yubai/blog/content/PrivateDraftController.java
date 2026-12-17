@@ -112,14 +112,23 @@ class PrivateDraftController {
         return trash.list(trashBin(user));
     }
 
-    record Restore(UUID id) {}
+    record TrashItem(UUID id) {}
 
     @PostMapping("/api/library/trash/restore")
     @Access(roles = {ADMIN, AUTHOR})
     public synchronized String restore(@RequestAttribute("currentAccount") AccountService.Account user,
-                                       @RequestBody Restore input) throws IOException {
+                                       @RequestBody TrashItem input) throws IOException {
         if (input.id() == null) throw new ResponseStatusException(BAD_REQUEST);
         return trash.restore(resolveFolder(user, ""), trashBin(user), input.id());
+    }
+
+    @PostMapping("/api/library/trash/purge")
+    @Access(roles = {ADMIN, AUTHOR})
+    @ResponseStatus(NO_CONTENT)
+    public synchronized void purge(@RequestAttribute("currentAccount") AccountService.Account user,
+                                   @RequestBody TrashItem input) throws IOException {
+        if (input.id() == null) throw new ResponseStatusException(BAD_REQUEST);
+        trash.purge(trashBin(user), input.id());
     }
 
     record TrashRequest(java.util.List<String> paths, java.util.Set<String> files) {}

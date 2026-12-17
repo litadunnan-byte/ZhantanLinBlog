@@ -264,6 +264,50 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void purgeOnlySelectedTrashItemOfCurrentAccount(@Autowired MockMvc mvc) throws Exception {
+        long owner = accounts.createAuthor(admin(), login, "回收站测试", password, true).id();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", owner);
+        session.setAttribute("version", accounts.activeAccount(owner).orElseThrow().sessionVersion());
+        var root = Files.createDirectories(directory.resolve(".authors/" + owner));
+        Files.writeString(Files.createDirectories(root.resolve("box/sub")).resolve("one.md"), "old");
+        Files.writeString(root.resolve("keep.md"), "keep");
+        String url = "/api/library/trash";
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content("""
+                        {"paths":["box/","keep.md"],"files":["box/sub/one.md","keep.md"]}
+                        """)).andExpect(status().isNoContent());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var items = mapper.readTree(mvc.perform(get(url).session(session)).andReturn().getResponse().getContentAsByteArray());
+        var id = items.get(0).get("id").asText();
+        var entry = directory.resolve(".trash/" + owner + "/" + id);
+        var current = Files.writeString(Files.createDirectories(root.resolve("box/sub")).resolve("one.md"), "new");
+        String body = mapper.writeValueAsString(java.util.Map.of("id", id));
+        String purge = url + "/purge";
+        var other = new MockHttpSession();
+        other.setAttribute("accountId", admin());
+        other.setAttribute("version", accounts.activeAccount(admin()).orElseThrow().sessionVersion());
+        mvc.perform(post(purge).header("X-Blog-Request","1").contentType("application/json").content(body))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(purge).session(other).header("X-Blog-Request","1").contentType("application/json").content(body))
+                .andExpect(status().isNotFound());
+        var unexpected = Files.writeString(entry.resolve("original/extra.txt"), "unexpected");
+        mvc.perform(post(purge).session(session).header("X-Blog-Request","1").contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        assertThat(entry.resolve("original/sub/one.md")).exists();
+        Files.delete(unexpected);
+        mvc.perform(post(purge).session(session).header("X-Blog-Request","1").contentType("application/json").content(body))
+                .andExpect(status().isNoContent());
+        assertThat(entry).doesNotExist();
+        assertThat(Files.readString(current)).isEqualTo("new");
+        mvc.perform(get(url).session(session)).andExpect(jsonPath("$[0].path").value("keep.md"));
+        mvc.perform(post(purge).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsString(java.util.Map.of("id", items.get(1).get("id")))))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(url).session(session)).andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
     void transferPrivateNotes(@Autowired MockMvc mvc) throws Exception {
         var session = new MockHttpSession();
         long id = admin();
