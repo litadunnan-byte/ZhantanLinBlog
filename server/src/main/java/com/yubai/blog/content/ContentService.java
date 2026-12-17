@@ -85,7 +85,19 @@ public class ContentService {
      * 读取全部内容（含私有），按 slug 去重。解析失败的文件只记录日志并跳过，不影响其他文章。
      */
     List<MarkdownDocument> originals() {
-        Path root = properties.resolvedContentDir();
+        return originals(properties.resolvedContentDir());
+    }
+
+    List<MarkdownDocument> authorNotes(long id) {
+        Path authors = properties.resolvedContentDir().resolve(".authors");
+        Path root = authors.resolve(Long.toString(id));
+        if (Files.isSymbolicLink(authors) || !Files.isDirectory(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return List.of();
+        }
+        return originals(root);
+    }
+
+    private List<MarkdownDocument> originals(Path root) {
         if (!Files.isDirectory(root)) {
             throw new ContentUnavailableException("内容目录不存在：" + root);
         }

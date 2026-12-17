@@ -36,7 +36,7 @@ public class LoginController {
         @Override public String toString() { return "Login[redacted]"; }
     }
 
-    record Identity(String nickname, AccountService.Role role, boolean reviewRequired) {}
+    record Identity(long id, String nickname, AccountService.Role role, boolean reviewRequired) {}
 
     @Access(anonymous = true)
     @PostMapping(value = "/login", consumes = MediaType.APPLICATION_JSON_VALUE, headers = "X-Blog-Request=1")
@@ -87,7 +87,7 @@ public class LoginController {
 
     private static ResponseEntity<Identity> identity(AccountService.Account account) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new Identity(account.nickname(), account.role(), account.reviewRequired()));
+                .body(new Identity(account.id(), account.nickname(), account.role(), account.reviewRequired()));
     }
 
     private static ResponseEntity<Identity> unauthorized() {

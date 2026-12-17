@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
-export type Identity = { nickname: string, role: 'ADMIN' | 'AUTHOR', reviewRequired: boolean }
+export type Identity = { id: number, nickname: string, role: 'ADMIN' | 'AUTHOR', reviewRequired: boolean }
 
 export function useSession() {
   const account = ref<Identity>()

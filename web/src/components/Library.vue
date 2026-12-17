@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, watch, onMounted, onUnmounted, ref } from 'vue'
-import { ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
+import { History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { owner } from '../lib/profile'
 
-defineProps<{ name: string, pending: boolean, error: string }>()
+const props = defineProps<{ accountId: number, admin: boolean, review: boolean, name: string, pending: boolean, error: string }>()
 defineEmits(['logout'])
 type Note = { source: string, title: string, updated: string, visibility: 'PUBLIC' | 'PRIVATE', excerpt: string, body: string }
 const views = { title: '纯标题', status: '时间状态', excerpt: '含摘要' }
@@ -12,7 +12,40 @@ const notes = ref<Note[]>([])
 const busy = ref(true)
 const failed = ref(false)
 const folder = ref('')
-const visibility = ref('')
+const scope = ref('')
+const recent = ref<string[]>([])
+const favorites = ref(new Set<string>())
+const syncError = ref(false)
+const saving = ref(false)
+let queue = Promise.resolve()
+function sync(change?: { source: string, favorite?: boolean }) {
+  queue = queue.then(async () => {
+    if (controller.signal.aborted) return
+    try {
+      const response = await fetch('/api/library/activity', {
+        method: change ? 'POST' : 'GET',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+        body: change ? JSON.stringify(change) : undefined,
+        signal: controller.signal,
+        keepalive: !!change,
+      })
+      if (!response.ok) throw new Error()
+      const data: { recent: string[], favorites: string[] } = await response.json()
+      recent.value = data.recent.filter(path => bySource.value.has(path))
+      favorites.value = new Set(data.favorites.filter(path => bySource.value.has(path)))
+      syncError.value = false
+    } catch {
+      syncError.value = true
+    }
+  })
+  return queue
+}
+async function toggleFavorite(path: string) {
+  saving.value = true
+  await sync({ source: path, favorite: !favorites.value.has(path) })
+  saving.value = false
+}
 const query = ref('')
 const selected = ref('')
 const nav = ref(!matchMedia('(max-width: 900px)').matches)
@@ -20,6 +53,8 @@ const list = ref(true)
 const focus = ref(false)
 const filters = [
   { key: '', name: '全部文章', icon: Library },
+  { key: 'recent', name: '最近打开', icon: History },
+  { key: 'favorites', name: '收藏', icon: Star },
   { key: 'PRIVATE', name: '私人笔记', icon: Lock },
   { key: 'PUBLIC', name: '公开文章', icon: Globe },
 ]
@@ -68,9 +103,13 @@ function toggle(path: string) {
   save()
 }
 let folderIds = new Map<string, string>()
-const results = computed(() => notes.value.filter(n =>
+function collection(key: string) {
+  if (key === 'recent') return recent.value.map(path => bySource.value.get(path)).filter((n): n is Note => !!n)
+  if (key === 'favorites') return notes.value.filter(n => favorites.value.has(n.source))
+  return key ? notes.value.filter(n => n.visibility === key) : notes.value
+}
+const results = computed(() => collection(scope.value).filter(n =>
   (!folder.value || directory(n) === folder.value) &&
-  (!visibility.value || visibility.value === n.visibility) &&
   (n.title + ' ' + n.source).toLowerCase().includes(query.value.trim().toLowerCase())))
 const bySource = computed(() => new Map(notes.value.map(note => [note.source, note])))
 const active = computed(() => bySource.value.get(selected.value))
@@ -78,7 +117,7 @@ const tabs = ref<string[]>([])
 const reader = ref<HTMLElement>()
 const strip = ref<HTMLElement>()
 const positions = new Map<string, number>()
-const storageKey = 'library.tabs.v1'
+const storageKey = props.admin ? 'library.tabs.v1' : 'library.tabs.v1.' + props.accountId
 let ids = new Map<string, string>()
 let initialized = false
 let timer: number | undefined
@@ -103,6 +142,7 @@ function restore() {
       }
     }
     const paths = new Map(Array.from(ids, ([path, id]) => [id, path]))
+    if (!folder.value && filters.some(f => f.key === saved.scope)) scope.value = saved.scope
     for (const item of saved.tabs) {
       const path = paths.get(item?.id)
       if (!path || tabs.value.includes(path)) continue
@@ -122,6 +162,7 @@ function save() {
     localStorage.setItem(storageKey, JSON.stringify({
       treeMode: treeMode.value,
       view: view.value,
+      scope: scope.value,
       expanded: [...unfolded.value].map(path => folderIds.get(path)),
       folder: folderIds.get(folder.value),
       current: ids.get(selected.value),
@@ -156,7 +197,8 @@ function close(path: string) {
   save()
 }
 function filter(key: string, path = '') {
-  visibility.value = key
+  if (key === 'recent' || key === 'favorites') sync()
+  scope.value = key
   folder.value = path
   query.value = ''
   save()
@@ -164,6 +206,7 @@ function filter(key: string, path = '') {
 }
 function open(note: Note) {
   if (!tabs.value.includes(note.source)) tabs.value.push(note.source)
+  sync({ source: note.source })
   selected.value = note.source
   save()
   if (matchMedia('(max-width: 700px)').matches) list.value = false
@@ -173,7 +216,7 @@ async function load() {
   busy.value = true
   failed.value = false
   try {
-    const response = await fetch('/api/library', { cache: 'no-store', signal: controller.signal })
+    const response = await fetch(props.admin ? '/api/library' : '/api/library/mine', { cache: 'no-store', signal: controller.signal })
     if (!response.ok) throw new Error()
     const incoming: Note[] = await response.json()
     const hashes = crypto.subtle ? await Promise.all(incoming.map(n => identify(n.source))) : []
@@ -206,6 +249,7 @@ async function load() {
       }
     }
     save()
+    await sync()
   } catch {
     notes.value = []
     failed.value = true
@@ -239,29 +283,30 @@ onUnmounted(() => {
     <header>
       <button title="导航" :aria-pressed="nav && !focus" @click="nav = focus || !nav; focus = false"><PanelLeft /></button>
       <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
-      <strong>知识库</strong>
+      <strong>{{ admin ? '知识库' : '创作中心' }}</strong>
       <button title="刷新文件" :disabled="busy" @click="load"><RefreshCw /></button>
       <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
       <div ref="profile" class="profile" @keydown.esc="expanded = false; trigger?.focus()">
         <button ref="trigger" :aria-label="name + '的个人菜单'" :aria-expanded="expanded" @click="expanded = !expanded">
-          <img v-if="owner.avatar" :src="owner.avatar" alt="" /><CircleUserRound v-else />
+          <img v-if="admin && owner.avatar" :src="owner.avatar" alt="" /><CircleUserRound v-else />
           <span class="user">{{ name }}</span>
         </button>
         <div v-if="expanded" class="personal">
           <b>{{ name }}</b>
-          <small>站长</small>
+          <small>{{ admin ? '站长' : review ? '投稿作者 · 发布需审核' : '投稿作者 · 可直接发布' }}</small>
           <a href="/"><ArrowLeft />返回博客</a>
-          <button class="desktop" disabled><PenLine />新建笔记<small>未开放</small></button>
-          <button class="desktop" disabled><Settings />站点设置<small>未开放</small></button>
+          <button class="desktop" disabled><PenLine />{{ admin ? '新建笔记' : '新建稿件' }}<small>未开放</small></button>
+          <button class="desktop" disabled><Settings />{{ admin ? '站点设置' : '个人设置' }}<small>未开放</small></button>
           <button :disabled="pending" @click="$emit('logout')"><LogOut />退出登录</button>
           <p v-if="error" role="alert">{{ error }}</p>
         </div>
       </div>
     </header>
+    <p v-if="syncError" role="alert">收藏或阅读记录同步失败，请刷新后重试。</p>
     <div class="panes">
       <nav v-if="nav && !focus">
-        <button v-for="f in filters" :key="f.key" :aria-pressed="!folder && visibility === f.key" @click="filter(f.key)">
-          <component :is="f.icon" />{{ f.name }}<small>{{ notes.filter(n => !f.key || n.visibility === f.key).length }}</small>
+        <button v-for="f in filters" :key="f.key" :aria-pressed="!folder && scope === f.key" @click="filter(f.key)">
+          <component :is="f.icon" />{{ f.name }}<small>{{ collection(f.key).length }}</small>
         </button>
         <div class="tree-heading">
           <h2>文件目录</h2>
@@ -295,11 +340,11 @@ onUnmounted(() => {
           </select>
         </div>
         <button v-for="n in results" :key="n.source" :title="n.source" :aria-current="active === n" @click="open(n)">
-          <b>{{ n.title }}</b>
+          <b><Star v-if="favorites.has(n.source)" class="marked" aria-label="已收藏" />{{ n.title }}</b>
           <small v-if="view !== 'title'">{{ n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
           <span v-if="view === 'excerpt' && n.excerpt" class="excerpt">{{ n.excerpt }}</span>
         </button>
-        <p v-if="!busy && !results.length">{{ failed ? '读取失败' : '暂无文章' }}</p>
+        <p v-if="!busy && !results.length">{{ failed ? '读取失败' : query ? '没有匹配的文章' : scope === 'favorites' ? '点击正文上方的星标即可收藏' : scope === 'recent' ? '暂无打开记录' : '暂无文章' }}</p>
       </section>
       <div class="reading">
         <div v-if="tabs.length && !failed" ref="strip" class="tabs" aria-label="已打开的文章">
@@ -310,7 +355,13 @@ onUnmounted(() => {
         </div>
       <article v-if="active" ref="reader" :key="active.source" @scroll="remember">
         <div>
-          <small>{{ active.source }} · 只读</small>
+          <aside>
+            <small>{{ active.source }} · 只读</small>
+            <button :disabled="saving" :aria-pressed="favorites.has(active.source)" @click="toggleFavorite(active.source)">
+              <Star :fill="favorites.has(active.source) ? 'currentColor' : 'none'" />
+              {{ favorites.has(active.source) ? '取消收藏' : '收藏' }}
+            </button>
+          </aside>
           <h1>{{ active.title }}</h1>
           <pre>{{ active.body }}</pre>
         </div>
@@ -382,6 +433,9 @@ b { font-weight: 500; }
 .tabs button:first-child { display: block; max-width: 180px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 12px; }
 .tabs svg { width: 14px; height: 14px; }
 article { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.marked { width: 14px; height: 14px; color: var(--accent); fill: currentColor; vertical-align: -2px; margin-right: 5px; }
+aside { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+aside button { flex: none; font-size: 13px; }
 article div { max-width: 820px; margin: auto; padding: 5% 6%; }
 h1 { font: 700 30px/1.45 var(--serif); margin: 14px 0 28px; }
 pre { white-space: pre-wrap; font: 16px/1.95 var(--sans); }

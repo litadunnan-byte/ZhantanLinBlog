@@ -25,6 +25,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @EnabledIfSystemProperty(named = "blog.mysql.test", matches = "true")
 @Transactional
 class AccountIntegrationTest {
+    @org.junit.jupiter.api.io.TempDir
+    static java.nio.file.Path directory;
+
+    @org.springframework.test.context.DynamicPropertySource
+    static void contentDirectory(org.springframework.test.context.DynamicPropertyRegistry properties) {
+        properties.add("blog.content-dir", () -> directory.toString());
+    }
+
     @Autowired AccountService accounts;
     @Autowired JdbcTemplate db;
 
@@ -86,6 +94,31 @@ class AccountIntegrationTest {
         mvc.perform(get("/api/library").session(session)).andExpect(status().isForbidden());
         mvc.perform(get("/api/library").session(adminSession)).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store")).andExpect(jsonPath("$").isArray());
+        mvc.perform(get("/api/library/activity")).andExpect(status().isUnauthorized());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var own = java.nio.file.Files.createDirectories(directory.resolve(".authors/" + author.id()));
+        java.nio.file.Files.writeString(directory.resolve("admin.md"), "# Admin");
+        java.nio.file.Files.writeString(own.resolve("draft.md"), "# Author");
+        mvc.perform(get("/api/library/mine").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].source").value("draft.md")).andExpect(jsonPath("$[1]").doesNotExist());
+        String source = "admin.md";
+        String action = mapper.writeValueAsString(java.util.Map.of("source", source, "favorite", true));
+        mvc.perform(post("/api/library/activity").session(session).header("X-Blog-Request", "1")
+                .contentType("application/json").content(action)).andExpect(status().isNotFound());
+        mvc.perform(post("/api/library/activity").session(adminSession).header("X-Blog-Request", "1")
+                .contentType("application/json").content(action)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.favorites").value(org.hamcrest.Matchers.hasItem(source)));
+        mvc.perform(post("/api/library/activity").session(adminSession).header("X-Blog-Request", "1")
+                .contentType("application/json").content(mapper.writeValueAsString(java.util.Map.of("source", source))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.recent[0]").value(source));
+        mvc.perform(get("/api/library/activity").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.favorites").isEmpty()).andExpect(jsonPath("$.recent").isEmpty());
+        mvc.perform(post("/api/library/activity").session(adminSession).header("X-Blog-Request", "1")
+                .contentType("application/json").content(mapper.writeValueAsString(java.util.Map.of("source", source, "favorite", false))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.favorites").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(source))));
+        mvc.perform(post("/api/library/activity").session(session).header("X-Blog-Request", "1")
+                .contentType("application/json").content(action.replace("admin.md", "draft.md")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.favorites[0]").value("draft.md"));
         mvc.perform(get("/api/admin/accounts").session(session)).andExpect(status().isForbidden());
         accounts.configureAuthor(operator, author.id(), true, false);
         mvc.perform(get("/api/auth/me").session(session)).andExpect(jsonPath("$.reviewRequired").value(false));
