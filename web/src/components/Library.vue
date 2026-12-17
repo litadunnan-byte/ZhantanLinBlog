@@ -1,0 +1,182 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { CircleUserRound, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
+import { owner } from '../lib/profile'
+
+defineProps<{ name: string, pending: boolean, error: string }>()
+defineEmits(['logout'])
+type Note = { source: string, title: string, updated: string, visibility: 'PUBLIC' | 'PRIVATE', body: string }
+const notes = ref<Note[]>([])
+const busy = ref(true)
+const failed = ref(false)
+const folder = ref('')
+const visibility = ref('')
+const query = ref('')
+const selected = ref('')
+const nav = ref(!matchMedia('(max-width: 900px)').matches)
+const list = ref(true)
+const focus = ref(false)
+const filters = [
+  { key: '', name: '全部文章', icon: Library },
+  { key: 'PRIVATE', name: '私人笔记', icon: Lock },
+  { key: 'PUBLIC', name: '公开文章', icon: Globe },
+]
+function directory(note: Note) {
+  return note.source.slice(0, note.source.lastIndexOf('/') + 1) || '/'
+}
+const folders = computed(() => [...new Set(notes.value.map(directory))].sort())
+const results = computed(() => notes.value.filter(n =>
+  (!folder.value || directory(n) === folder.value) &&
+  (!visibility.value || visibility.value === n.visibility) &&
+  (n.title + ' ' + n.source).toLowerCase().includes(query.value.trim().toLowerCase())))
+const active = computed(() => results.value.find(n => n.source === selected.value) ?? results.value[0])
+function filter(key: string, path = '') {
+  visibility.value = key
+  folder.value = path
+  selected.value = query.value = ''
+  list.value = true
+  if (matchMedia('(max-width: 900px)').matches) nav.value = false
+}
+function open(note: Note) {
+  selected.value = note.source
+  if (matchMedia('(max-width: 700px)').matches) list.value = false
+}
+const controller = new AbortController()
+async function load() {
+  busy.value = true
+  failed.value = false
+  try {
+    const response = await fetch('/api/library', { cache: 'no-store', signal: controller.signal })
+    if (!response.ok) throw new Error()
+    notes.value = await response.json()
+  } catch {
+    notes.value = []
+    failed.value = true
+  } finally {
+    busy.value = false
+  }
+}
+const profile = ref<HTMLElement>()
+const trigger = ref<HTMLButtonElement>()
+const expanded = ref(false)
+function outside(event: Event) {
+  if (!profile.value?.contains(event.target as Node)) expanded.value = false
+}
+onMounted(() => {
+  document.addEventListener('pointerdown', outside)
+  document.addEventListener('focusin', outside)
+  load()
+})
+onUnmounted(() => {
+  controller.abort()
+  document.removeEventListener('pointerdown', outside)
+  document.removeEventListener('focusin', outside)
+})
+</script>
+
+<template>
+  <div class="library">
+    <header>
+      <button title="导航" :aria-pressed="nav && !focus" @click="nav = focus || !nav; focus = false"><PanelLeft /></button>
+      <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
+      <strong>知识库</strong>
+      <button title="刷新文件" :disabled="busy" @click="load"><RefreshCw /></button>
+      <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
+      <div ref="profile" class="profile" @keydown.esc="expanded = false; trigger?.focus()">
+        <button ref="trigger" :aria-label="name + '的个人菜单'" :aria-expanded="expanded" @click="expanded = !expanded">
+          <img v-if="owner.avatar" :src="owner.avatar" alt="" /><CircleUserRound v-else />
+          <span class="user">{{ name }}</span>
+        </button>
+        <div v-if="expanded" class="personal">
+          <b>{{ name }}</b>
+          <small>站长</small>
+          <a href="/"><ArrowLeft />返回博客</a>
+          <button class="desktop" disabled><PenLine />新建笔记<small>未开放</small></button>
+          <button class="desktop" disabled><Settings />站点设置<small>未开放</small></button>
+          <button :disabled="pending" @click="$emit('logout')"><LogOut />退出登录</button>
+          <p v-if="error" role="alert">{{ error }}</p>
+        </div>
+      </div>
+    </header>
+    <div class="panes">
+      <nav v-if="nav && !focus">
+        <button v-for="f in filters" :key="f.key" :aria-pressed="!folder && visibility === f.key" @click="filter(f.key)">
+          <component :is="f.icon" />{{ f.name }}<small>{{ notes.filter(n => !f.key || n.visibility === f.key).length }}</small>
+        </button>
+        <h2>文件目录</h2>
+        <button v-for="path in folders" :key="path" :aria-pressed="folder === path" @click="filter('', path)">
+          <Folder /><span>{{ path === '/' ? '根目录' : path.slice(0, -1) }}</span>
+        </button>
+      </nav>
+      <section v-if="list && !focus">
+        <input v-model="query" type="search" aria-label="搜索标题或路径" placeholder="搜索标题或路径" />
+        <button v-for="n in results" :key="n.source" :aria-current="active === n" @click="open(n)">
+          <b>{{ n.title }}</b>
+          <small>{{ n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
+        </button>
+        <p v-if="!busy && !results.length">{{ failed ? '读取失败' : '暂无文章' }}</p>
+      </section>
+      <article v-if="active" :key="active.source">
+        <div>
+          <small>{{ active.source }} · 只读</small>
+          <h1>{{ active.title }}</h1>
+          <pre>{{ active.body }}</pre>
+        </div>
+      </article>
+      <article v-else><p>{{ busy ? '正在读取…' : failed ? '读取失败，请刷新重试' : '没有符合条件的文章' }}</p></article>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.library { height: 100dvh; display: flex; flex-direction: column; font-size: 14px; }
+header, button, a, .panes { display: flex; }
+header, button, a { align-items: center; gap: 8px; }
+header { padding: 8px 14px; border-bottom: 1px solid var(--line); }
+strong { margin-right: auto; font-size: 17px; }
+button, a { background: none; border: none; padding: 9px; border-radius: 6px; cursor: pointer; text-align: left; }
+button:hover, a:hover { background: var(--surface); color: var(--accent); }
+svg { width: 17px; height: 17px; flex: none; }
+.profile { position: relative; }
+.profile > button :is(img, svg) { width: 24px; height: 24px; border-radius: 50%; }
+.user { max-width: 9em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.personal {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 3;
+  width: min(256px, 90vw); padding: 8px; overflow-wrap: anywhere;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 6px 24px #0001;
+}
+.personal b, .personal small { display: block; margin: 6px 9px; }
+.personal button { width: 100%; }
+.personal button:disabled { color: var(--muted); cursor: default; background: none; }
+.personal button small { margin: 0 0 0 auto; font-size: 12px; }
+@media (max-width: 800px) {
+  .personal .desktop { display: none; }
+}
+.panes { flex: 1; min-height: 0; position: relative; }
+nav, section, article { overflow: auto; background: var(--bg); }
+nav, section { border-right: 1px solid var(--line); padding: 14px 10px; }
+nav { width: 215px; background: var(--surface); }
+section { width: 285px; }
+nav button, section button { width: 100%; overflow-wrap: anywhere; }
+nav small { margin-left: auto; }
+small, p, h2 { color: var(--muted); font-size: 13px; }
+h2, p { margin: 24px 10px 10px; }
+input { width: 100%; padding: 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: inherit; margin-bottom: 10px; }
+section button { display: grid; gap: 4px; padding: 12px; }
+b { font-weight: 500; }
+[aria-pressed=true], [aria-current=true] { background: var(--accent-soft); color: var(--accent); }
+article { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+article div { max-width: 820px; margin: auto; padding: 5% 6%; }
+h1 { font: 700 30px/1.45 var(--serif); margin: 14px 0 28px; }
+pre { white-space: pre-wrap; font: 16px/1.95 var(--sans); }
+@media(max-width:900px) {
+  nav { position: absolute; inset: 0 auto 0 0; z-index: 2; }
+  .user { display: none; }
+}
+@media(max-width:700px) {
+  section { position: absolute; inset: 0; width: 100%; z-index: 1; }
+  header { gap: 0; padding: 6px; }
+  button, a { padding: 8px; }
+}
+</style>

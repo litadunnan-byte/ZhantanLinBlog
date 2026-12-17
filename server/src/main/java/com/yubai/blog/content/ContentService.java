@@ -84,7 +84,7 @@ public class ContentService {
     /**
      * 读取全部内容（含私有），按 slug 去重。解析失败的文件只记录日志并跳过，不影响其他文章。
      */
-    private List<MarkdownDocument> loadDocuments() {
+    List<MarkdownDocument> originals() {
         Path root = properties.resolvedContentDir();
         if (!Files.isDirectory(root)) {
             throw new ContentUnavailableException("内容目录不存在：" + root);
@@ -93,7 +93,7 @@ public class ContentService {
         List<Path> files;
         try (Stream<Path> walk = Files.walk(root)) {
             files = walk
-                    .filter(Files::isRegularFile)
+                    .filter(path -> Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
                     .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".md"))
                     .filter(path -> !hasHiddenSegment(root.relativize(path)))
                     .sorted()
@@ -102,7 +102,7 @@ public class ContentService {
             throw new ContentUnavailableException("读取内容目录失败：" + root, e);
         }
 
-        Map<String, MarkdownDocument> bySlug = new LinkedHashMap<>();
+        var documents = new java.util.ArrayList<MarkdownDocument>();
         for (Path file : files) {
             String relative = root.relativize(file).toString().replace('\\', '/');
             try {
@@ -110,22 +110,31 @@ public class ContentService {
                 LocalDate modified = LocalDate.ofInstant(
                         Files.getLastModifiedTime(file).toInstant(), ZoneId.systemDefault());
                 MarkdownDocument document = parser.parse(raw, file.getFileName().toString(), modified, relative);
-                Post post = document.post();
-                MarkdownDocument existing = bySlug.get(post.slug());
-                Post previous = existing == null ? null : existing.post();
-                if (previous == null) {
-                    bySlug.put(post.slug(), document);
-                } else if (previous.visibility() == Visibility.PRIVATE && post.visibility() == Visibility.PUBLIC) {
-                    // 同名时公开版本优先，避免私有草稿把公开文章挤出索引
-                    bySlug.put(post.slug(), document);
-                    log.warn("slug 重复，已用公开版本替换私有版本：{}", relative);
-                } else {
-                    log.warn("slug 重复，已忽略 {}（保留 {}）", relative, previous.source());
-                }
+                documents.add(document);
             } catch (IOException e) {
                 log.warn("读取失败，已跳过 {}：{}", relative, e.getMessage());
             } catch (RuntimeException e) {
                 log.warn("解析失败，已跳过 {}：{}", relative, e.getMessage());
+            }
+        }
+        return List.copyOf(documents);
+    }
+
+    private List<MarkdownDocument> loadDocuments() {
+        Map<String, MarkdownDocument> bySlug = new LinkedHashMap<>();
+        for (var document : originals()) {
+            String relative = document.post().source();
+            Post post = document.post();
+            MarkdownDocument existing = bySlug.get(post.slug());
+            Post previous = existing == null ? null : existing.post();
+            if (previous == null) {
+                bySlug.put(post.slug(), document);
+            } else if (previous.visibility() == Visibility.PRIVATE && post.visibility() == Visibility.PUBLIC) {
+                // 同名时公开版本优先，避免私有草稿把公开文章挤出索引
+                bySlug.put(post.slug(), document);
+                log.warn("slug 重复，已用公开版本替换私有版本：{}", relative);
+            } else {
+                log.warn("slug 重复，已忽略 {}（保留 {}）", relative, previous.source());
             }
         }
         return List.copyOf(bySlug.values());

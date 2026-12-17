@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, Eye, EyeOff, LoaderCircle, LogOut } from 'lucide-vue-next'
 import { mode, modes, selectMode, syncTheme, system } from '../lib/theme'
 
 import { useSession } from '../lib/session'
 
+const Library = defineAsyncComponent(() => import('./Library.vue'))
 const props = defineProps<{ workspace?: boolean }>()
 const { logout: endSession, account, checking, pending, unavailable: offline, changed, cancelCheck } = useSession()
 const username = ref('')
@@ -77,7 +78,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="access">
+  <Library v-if="account?.role === 'ADMIN'" :name="account.nickname" :pending="pending" :error="error" @logout="logout" />
+  <div v-else class="access">
     <header>
       <a href="/"><ArrowLeft :size="17" />返回博客</a>
       <div role="group" aria-label="主题">
@@ -91,9 +93,9 @@ onBeforeUnmount(() => {
       <a class="brand" href="/">米诺瓦尔的法师塔</a>
       <p v-if="checking" role="status">正在确认登录状态…</p>
       <section v-else-if="account">
-        <h1>{{ account.role === 'ADMIN' ? '知识库' : '创作中心' }}</h1>
-        <p>{{ account.nickname }} · {{ account.role === 'ADMIN' ? '管理员' : '投稿作者' }}</p>
-        <p role="status">{{ account.role === 'ADMIN' ? '可管理知识库与账号，自己的文章可直接发布。' : account.reviewRequired ? '可管理自己的稿件，发布和更新需送审。' : '可管理自己的稿件，发布和更新无需送审。' }}</p>
+        <h1>创作中心</h1>
+        <p>{{ account.nickname }} · 投稿作者</p>
+        <p role="status">{{ account.reviewRequired ? '可管理自己的稿件，发布和更新需送审。' : '可管理自己的稿件，发布和更新无需送审。' }}</p>
         <p v-if="error || offline" role="alert">{{ error || unavailable }}</p>
         <button class="primary" :disabled="pending" @click="logout"><LogOut :size="17" />退出登录</button>
       </section>

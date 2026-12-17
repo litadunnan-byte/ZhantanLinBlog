@@ -82,6 +82,10 @@ class AccountIntegrationTest {
                         """.formatted(login, password)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.reviewRequired").value(true)).andReturn();
         var session = (MockHttpSession) result.getRequest().getSession(false);
+        mvc.perform(get("/api/library")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/library").session(session)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/library").session(adminSession)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store")).andExpect(jsonPath("$").isArray());
         mvc.perform(get("/api/admin/accounts").session(session)).andExpect(status().isForbidden());
         accounts.configureAuthor(operator, author.id(), true, false);
         mvc.perform(get("/api/auth/me").session(session)).andExpect(jsonPath("$.reviewRequired").value(false));
