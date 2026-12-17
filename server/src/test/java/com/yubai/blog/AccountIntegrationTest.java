@@ -336,6 +336,62 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void importMarkdownAsPrivate(@Autowired MockMvc mvc) throws Exception {
+        long id = accounts.createAuthor(admin(), login, "导入测试", password, true).id();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var folder = Files.createDirectories(directory.resolve(".authors/" + id + "/小说"));
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var data = new java.util.HashMap<>(java.util.Map.of("folder", "小说/", "name", "总纲.md", "content", "# 原文\n尾行"));
+        String url = "/api/library/import";
+        mvc.perform(post(url).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(data))).andExpect(status().isUnauthorized());
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(data))).andExpect(status().isCreated());
+        var raw = Files.readString(folder.resolve("总纲.md"));
+        assertThat(raw).startsWith("---\n").contains("title: 总纲", "visibility: private", java.time.LocalDate.now().toString())
+                .containsPattern("slug: [a-f0-9-]{36}").endsWith("---\n# 原文\n尾行");
+        data.put("content", "\uFEFF---\r\ntitle: 旧标题\r\nslug: ab123456-1234-4abc-8abc-123456789abc\r\ndate: 2023-05-06\r\nvisibility: public\r\ntags: [标签]\r\n---\r\n正文");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(data))).andExpect(status().isCreated());
+        assertThat(Files.readString(folder.resolve("总纲 2.md"))).contains("旧标题", "slug: ab123456-1234-4abc-8abc-123456789abc", "2023-05-06",
+                "visibility: private", "标签").doesNotContain("public").endsWith("正文");
+        assertThat(Files.readString(folder.resolve("总纲.md"))).isEqualTo(raw);
+        // 重复导入同一文件时保留标题，文件名递增，slug 重新生成。
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(data))).andExpect(status().isCreated());
+        String duplicate = Files.readString(folder.resolve("总纲 3.md"));
+        assertThat(duplicate).doesNotContain("ab123456-1234-4abc-8abc-123456789abc").contains("title: 旧标题").containsPattern("slug: [a-f0-9-]{36}");
+        assertThat(Files.readString(folder.resolve("总纲 2.md"))).contains("slug: ab123456-1234-4abc-8abc-123456789abc");
+
+        data.put("folder", "/");
+        data.put("content", "---\ntitle: 旧标题\nslug: AB123456-1234-4ABC-8ABC-123456789ABC\n---\n其他目录");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(data))).andExpect(status().isCreated());
+        var rootFile = folder.getParent().resolve("总纲.md");
+        assertThat(Files.readString(rootFile)).contains("title: 旧标题").containsPattern("slug: [a-f0-9-]{36}");
+        data.put("content", "---\ntitle: 旧标题\nslug: Short-1\n---\n短标识");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(data))).andExpect(status().isCreated());
+        assertThat(Files.readString(folder.getParent().resolve("总纲 2.md"))).doesNotContain("Short-1")
+                .containsPattern("slug: [a-f0-9-]{36}");
+        data.put("content", "---\ntitle: \nslug: ''\ndate:\ncategory: 作品\n---\n内容");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(data))).andExpect(status().isCreated());
+        assertThat(Files.readString(folder.getParent().resolve("总纲 3.md"))).contains("title: 总纲", "category: 作品",
+                "visibility: private", java.time.LocalDate.now().toString()).containsPattern("slug: [a-f0-9-]{36}");
+        data.put("content", "---\ntags: [oops\n---\n正文");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(data))).andExpect(status().isUnprocessableEntity());
+        for (String invalid : java.util.List.of("../file.md", "file.exe", ".hidden.md")) {
+            data.put("name", invalid);
+            mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                    .content(mapper.writeValueAsBytes(data))).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
     void transferPrivateNotes(@Autowired MockMvc mvc) throws Exception {
         var session = new MockHttpSession();
         long id = admin();

@@ -25,8 +25,11 @@ class PrivateDraftController {
     private final MarkdownParser parser;
     private final LibraryRename rename;
     private final LibraryTrash trash;
+    private final ContentService content;
 
-    PrivateDraftController(ContentProperties properties, ObjectMapper json, MarkdownParser parser, LibraryRename rename, LibraryTrash trash) {
+    PrivateDraftController(ContentProperties properties, ObjectMapper json, MarkdownParser parser,
+                           LibraryRename rename, LibraryTrash trash, ContentService content) {
+        this.content = content;
         this.trash = trash;
         this.rename = rename;
         this.parser = parser;
@@ -244,6 +247,45 @@ class PrivateDraftController {
         if (Files.exists(to, LinkOption.NOFOLLOW_LINKS)) throw new ResponseStatusException(CONFLICT);
         rename.apply(user, root, from, to);
         return prefix + name + (folder ? "/" : "");
+    }
+
+    record ImportFile(String folder, String name, String content) {}
+
+    @PostMapping("/api/library/import")
+    @Access(roles = {ADMIN, AUTHOR})
+    @ResponseStatus(CREATED)
+    public synchronized String importFile(@RequestAttribute("currentAccount") AccountService.Account user,
+                                          @RequestBody ImportFile input) throws IOException {
+        String folder = "/".equals(input.folder()) ? "" : input.folder();
+        String name = input.name();
+        if (folder == null || (!folder.isEmpty() && !folder.endsWith("/")) || input.content() == null
+                || name == null || !name.toLowerCase(java.util.Locale.ROOT).endsWith(".md"))
+            throw new ResponseStatusException(BAD_REQUEST);
+        validate(name);
+        Path parent = resolveFolder(user, folder);
+        String stem = name.substring(0, name.length() - 3);
+        String filename = name;
+        for (int i = 2; Files.exists(parent.resolve(filename), LinkOption.NOFOLLOW_LINKS); i++)
+            filename = stem + " " + i + name.substring(stem.length());
+        String source = folder + filename;
+        if (source.length() > 512) throw new ResponseStatusException(BAD_REQUEST);
+        LocalDate today = LocalDate.now();
+        var documents = user.role() == ADMIN ? content.originals() : content.authorNotes(user.id());
+        var usedSlugs = documents.stream().map(doc -> doc.post().slug()).collect(java.util.stream.Collectors.toSet());
+        String raw = MarkdownImport.prepare(name, input.content(), today, usedSlugs);
+        var post = parser.parse(raw, filename, today, source).post();
+        if (post.visibility() != Visibility.PRIVATE || post.title().length() > 255 || post.slug().length() > 255)
+            throw new ResponseStatusException(UNPROCESSABLE_ENTITY);
+        Path temp = Files.createTempFile(parent, ".import-", ".tmp");
+        try {
+            Files.writeString(temp, raw);
+            Files.move(temp, parent.resolve(filename));
+        } catch (FileAlreadyExistsException ex) {
+            throw new ResponseStatusException(CONFLICT);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+        return source;
     }
 
     record Draft(String title, String folder, String body, String revision) {}

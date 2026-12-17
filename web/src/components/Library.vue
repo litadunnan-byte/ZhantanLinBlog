@@ -350,7 +350,7 @@ async function readVersion() {
 }
 function canRefresh() {
   return !document.hidden && !controller.signal.aborted && !busy.value && !renaming.value &&
-    !creating.value && !dragging.value && !document.querySelector('dialog[open]')
+    !creating.value && !importing.value && !dragging.value && !document.querySelector('dialog[open]')
 }
 async function checkFiles() {
   if (checking || !canRefresh()) return
@@ -534,6 +534,59 @@ const renameError = ref('')
 const renaming = ref(false)
 const fileMenu = ref<HTMLElement>()
 const menuPath = ref('')
+const importInput = ref<HTMLInputElement>()
+const importStatus = ref('')
+const importing = ref(false)
+let importFolder = '/'
+function chooseImports(path: string) {
+  fileMenu.value?.hidePopover()
+  importFolder = path.endsWith('/') ? path : parentOf(path)
+  importInput.value?.click()
+}
+async function importFiles() {
+  const input = importInput.value
+  if (!input?.files?.length || importing.value) return
+  const batch = Array.from(input.files)
+  input.value = ''
+  const folder = importFolder
+  importing.value = true
+  const added: string[] = []
+  const failures: string[] = []
+  try {
+    for (const file of batch) {
+      if (controller.signal.aborted) return
+      importStatus.value = '正在导入 ' + (added.length + failures.length + 1) + '/' + batch.length
+      if (!/\.md$/i.test(file.name)) {
+        failures.push(file.name + '（仅支持 .md）')
+        continue
+      }
+      try {
+        const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+        const result = await fetch('/api/library/import', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+          body: JSON.stringify({ folder, name: file.name, content }), signal: controller.signal,
+        })
+        if (result.status === 201) added.push(await result.text())
+        else failures.push(file.name + (result.status === 422 ? '（正文或文件头格式有误）'
+          : result.status === 400 ? '（文件名或目录无效）' : '（请求失败）'))
+      } catch (error) {
+        failures.push(file.name + (error instanceof TypeError && error.message.includes('encoding')
+          ? '（请使用 UTF-8）' : '（读取或上传失败，请检查目录）'))
+      }
+    }
+    if (added.length) {
+      await load()
+      clearSelection()
+      for (let path = folder; path !== '/'; path = parentOf(path)) unfolded.value.add(path)
+      unfolded.value.add('/')
+      filter('', folder)
+    }
+    importStatus.value = (added.length === 1 ? '已导入 ' + added[0] : '已导入 ' + added.length + ' 篇笔记') +
+      (failures.length ? '，失败 ' + failures.length + ' 项：' + failures.join('、') : '')
+  } finally {
+    importing.value = false
+  }
+}
 const clipboard = ref<{ paths: string[], copy: boolean }>()
 const picked = ref(new Set<string>())
 const inList = ref(false)
@@ -893,12 +946,18 @@ onUnmounted(() => {
       </div>
     </header>
     <div v-if="pathNotice" role="status" class="path-notice">{{ pathNotice }}</div>
+    <input ref="importInput" type="file" accept=".md" multiple hidden @change="importFiles" />
+    <div v-if="importStatus" class="import-status" role="status">
+      <span>{{ importStatus }}</span>
+      <button v-if="!importing" aria-label="关闭导入提示" @click="importStatus = ''"><X /></button>
+    </div>
     <div ref="fileMenu" popover="auto" class="file-menu">
       <template v-if="menuPath !== '/'">
         <button @click="capture(menuPath, true)">复制 <small>Ctrl+C</small></button>
         <button @click="copyRelativePaths(menuPath)">复制相对路径</button>
         <button @click="capture(menuPath, false)">剪切 <small>Ctrl+X</small></button>
       </template>
+      <button :disabled="importing" @click="chooseImports(menuPath)">导入文件</button>
       <button :disabled="!clipboard" @click="paste(menuPath)">粘贴 <small>Ctrl+V</small></button>
       <template v-if="menuPath !== '/' && (!picked.has(menuPath) || picked.size === 1)">
         <button @click="beginRename($event, menuPath)">重命名 <small>F2</small></button>
@@ -1069,6 +1128,12 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.import-status {
+  position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 10;
+  display: flex; gap: 12px; align-items: center; max-width: 85vw; padding: 6px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+}
+.import-status span { max-height: 20vh; overflow: auto; overflow-wrap: anywhere; }
 .path-notice {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 10;
   padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px;
