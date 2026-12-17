@@ -24,8 +24,10 @@ class PrivateDraftController {
     private final ObjectMapper json;
     private final MarkdownParser parser;
     private final LibraryRename rename;
+    private final LibraryTrash trash;
 
-    PrivateDraftController(ContentProperties properties, ObjectMapper json, MarkdownParser parser, LibraryRename rename) {
+    PrivateDraftController(ContentProperties properties, ObjectMapper json, MarkdownParser parser, LibraryRename rename, LibraryTrash trash) {
+        this.trash = trash;
         this.rename = rename;
         this.parser = parser;
         this.properties = properties;
@@ -67,7 +69,7 @@ class PrivateDraftController {
     @PostMapping("/api/library/folders")
     @Access(roles = {ADMIN, AUTHOR})
     @ResponseStatus(CREATED)
-    public String createFolder(@RequestAttribute("currentAccount") AccountService.Account user,
+    public synchronized String createFolder(@RequestAttribute("currentAccount") AccountService.Account user,
                                @RequestBody Folder input) throws IOException {
         String folder = "/".equals(input.parent()) ? "" : input.parent();
         if (folder == null || (!folder.isEmpty() && !folder.endsWith("/")) || input.name() == null)
@@ -96,6 +98,37 @@ class PrivateDraftController {
             }
         }
         return parent;
+    }
+
+    record TrashRequest(java.util.List<String> paths, java.util.Set<String> files) {}
+
+    @PostMapping("/api/library/trash")
+    @Access(roles = {ADMIN, AUTHOR})
+    @ResponseStatus(NO_CONTENT)
+    public synchronized void moveToTrash(@RequestAttribute("currentAccount") AccountService.Account user,
+                                         @RequestBody TrashRequest input) throws IOException {
+        if (input.paths() == null || input.paths().isEmpty() || input.files() == null)
+            throw new ResponseStatusException(BAD_REQUEST);
+        Path root = resolveFolder(user, "");
+        var sources = new java.util.ArrayList<Path>();
+        for (String path : input.paths()) {
+            if (path == null || path.startsWith("/")) throw new ResponseStatusException(BAD_REQUEST);
+            boolean folder = path.endsWith("/");
+            String relative = folder ? path.substring(0, path.length() - 1) : path;
+            int start = relative.lastIndexOf('/') + 1;
+            String name = relative.substring(start);
+            validate(name);
+            Path source = resolveFolder(user, relative.substring(0, start)).resolve(name);
+            if (folder ? !Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)
+                       : !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS))
+                throw new ResponseStatusException(CONFLICT);
+            if (sources.stream().anyMatch(p -> source.startsWith(p) || p.startsWith(source)))
+                throw new ResponseStatusException(BAD_REQUEST);
+            sources.add(source);
+        }
+        Path bin = authorDirectory(authorDirectory(properties.resolvedContentDir().toRealPath(), ".trash"),
+                Long.toString(user.id()));
+        trash.move(user.id(), root, bin, sources, input);
     }
 
     record Transfer(String source, String destination, boolean copy) {}

@@ -14,6 +14,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.UUID;
+import java.nio.file.Files;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -131,6 +132,56 @@ class AccountIntegrationTest {
         accounts.configureAuthor(operator, author.id(), true, true);
         mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isUnauthorized());
         assertThat(session.isInvalid()).isTrue();
+    }
+
+    @Test
+    void trashChecksWholeBatchBeforeMoving(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var folder = Files.createDirectory(directory.resolve("discard"));
+        var file = Files.writeString(directory.resolve("single.md"), "private body");
+        var nested = Files.writeString(folder.resolve("child.md"), "---\nvisibility: public\n---\narticle");
+        String url = "/api/library/trash";
+        String body = """
+                {"paths":["single.md","discard/"],"files":["single.md","discard/child.md"]}
+                """;
+        mvc.perform(post(url).header("X-Blog-Request","1").contentType("application/json").content(body))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(body.replace("discard/", "../"))).andExpect(status().isBadRequest());
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(body)).andExpect(status().isForbidden());
+        assertThat(file).exists();
+        Files.writeString(nested, "private child");
+        var extra = Files.writeString(folder.resolve("asset.txt"), "keep");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(body)).andExpect(status().isUnprocessableEntity());
+        Files.delete(extra);
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(body.replace("child.md","changed.md"))).andExpect(status().isConflict());
+        for (String change : new String[]{"{\"source\":\"single.md\"}", "{\"source\":\"single.md\",\"favorite\":true}"})
+            mvc.perform(post("/api/library/activity").session(session).header("X-Blog-Request","1")
+                    .contentType("application/json").content(change)).andExpect(status().isOk());
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(body)).andExpect(status().isNoContent());
+        assertThat(file).doesNotExist();
+        assertThat(folder).doesNotExist();
+        try (var entries = Files.list(directory.resolve(".trash").resolve(Long.toString(id)))) {
+            var originals = new java.util.HashSet<String>();
+            for (var entry : entries.toList()) {
+                assertThat(entry.resolve("entry.json")).exists();
+                var original = entry.resolve("original");
+                originals.add(Files.readString(Files.isDirectory(original) ? original.resolve("child.md") : original));
+            }
+            assertThat(originals).containsExactlyInAnyOrder("private body", "private child");
+        }
+        mvc.perform(get("/api/library/activity").session(session))
+                .andExpect(jsonPath("$.favorites").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem("single.md"))))
+                .andExpect(jsonPath("$.recent").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem("single.md"))));
+        mvc.perform(get("/api/library").session(session)).andExpect(content().string(
+                org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private child"))));
     }
 
     @Test

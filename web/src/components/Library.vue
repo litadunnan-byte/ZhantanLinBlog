@@ -610,9 +610,65 @@ function paste(path: string) {
   const parent = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1) || '/'
   transfer(clipboard.value.paths, clipboard.value.copy, parent)
 }
+const trashDialog = ref<HTMLDialogElement>()
+const trashPaths = ref<string[]>([])
+const trashFiles = ref<string[]>([])
+const trashError = ref('')
+function affected(path: string) {
+  return trashPaths.value.some(p => path === p || (p.endsWith('/') && path.startsWith(p)))
+}
+function trashBlocker() {
+  if (trashFiles.value.some(p => bySource.value.get(p)?.visibility !== 'PRIVATE'))
+    return '包含已公开文章，暂不能移入回收站。'
+  if (saving.value || drafts.value.some(d => (affected(d.path) || affected(d.folder)) && (d.dirty || !bySource.value.has(d.path))))
+    return '请先保存修改或关闭空白笔记。'
+  return ''
+}
+function askTrash(path: string) {
+  fileMenu.value?.hidePopover()
+  if (path === '/' || busy.value || renaming.value || matchMedia('(pointer: coarse), (hover: none)').matches) return
+  trashPaths.value = sources(path)
+  trashFiles.value = notes.value.map(n => n.source).filter(affected)
+  trashError.value = trashBlocker()
+  trashDialog.value?.showModal()
+}
+async function moveToTrash() {
+  if (renaming.value || trashError.value) return
+  trashError.value = trashBlocker()
+  if (trashError.value) return
+  renaming.value = true
+  try {
+    await queue
+    const response = await fetch('/api/library/trash', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify({ paths: trashPaths.value, files: trashFiles.value }),
+    })
+    if (response.status !== 204) {
+      trashError.value = response.status === 403 ? '包含公开文章或没有删除权限。'
+        : response.status === 422 ? '目录中包含非 Markdown 文件，请先移出这些文件。'
+        : response.status === 400 ? '路径无效或目录中含有隐藏项、链接。'
+        : '无法确认删除结果，请刷新文件后检查。'
+      return
+    }
+    clearSelection()
+    drafts.value = drafts.value.filter(d => !affected(d.path))
+    for (const path of [...tabs.value]) if (affected(path)) close(path)
+    if (clipboard.value?.paths.some(affected)) clipboard.value = undefined
+    trashDialog.value?.close()
+    await load()
+  } catch {
+    trashError.value = '无法确认删除结果，请刷新文件后检查。'
+  } finally {
+    renaming.value = false
+  }
+}
 function fileKey(event: KeyboardEvent, path: string) {
   if (renaming.value) return
   if (event.key === 'Escape') return clearSelection()
+  if (event.key === 'Delete' && !event.repeat) {
+    event.preventDefault()
+    return askTrash(path)
+  }
   if (event.key === 'F2' && picked.value.size > 1 && picked.value.has(path)) return
   if (event.key === 'F2') return beginRename(event, path)
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
@@ -764,7 +820,21 @@ onUnmounted(() => {
       <template v-if="menuPath !== '/' && (!picked.has(menuPath) || picked.size === 1)">
         <button @click="beginRename($event, menuPath)">重命名 <small>F2</small></button>
       </template>
+      <button v-if="menuPath !== '/'" class="danger" @click="askTrash(menuPath)">移入回收站 <small>Delete</small></button>
     </div>
+    <dialog ref="trashDialog" aria-labelledby="trash-title" @cancel="renaming && $event.preventDefault()">
+      <form @submit.prevent="moveToTrash">
+        <strong id="trash-title">移入回收站？</strong>
+        <p>已选 {{ trashPaths.length }} 项，共涉及 {{ trashFiles.length }} 篇笔记。</p>
+        <ul class="trash-paths"><li v-for="path in trashPaths" :key="path">{{ path }}</li></ul>
+        <p v-if="trashError" role="alert">{{ trashError }}</p>
+        <p v-else>原件将保留在回收站中，收藏和最近打开记录将清除。</p>
+        <div>
+          <button type="button" autofocus :disabled="renaming" @click="trashDialog?.close()">取消</button>
+          <button type="submit" class="danger" :disabled="renaming || !!trashError">{{ renaming ? '正在移动…' : '移入回收站' }}</button>
+        </div>
+      </form>
+    </dialog>
     <dialog ref="renameDialog" aria-labelledby="rename-title" @cancel="renaming && $event.preventDefault()">
       <form @submit.prevent="rename()">
         <b id="rename-title">{{ oldPath.endsWith('/') ? '重命名文件夹' : '重命名文件' }}</b>
@@ -923,6 +993,9 @@ onUnmounted(() => {
 .file-menu button:disabled { opacity: .5; cursor: default; }
 .transfer-error { display: flex; align-items: center; justify-content: center; margin: 0; background: var(--surface); }
 dialog { margin: auto; width: min(380px, 92vw); padding: 22px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--bg); }
+.trash-paths { margin: 0; padding-left: 20px; max-height: 28vh; overflow: auto; color: var(--muted); }
+button.danger { color: light-dark(#ae332c, #ff938b); }
+form button.danger { background: color-mix(in srgb, currentColor 10%, transparent); }
 dialog::backdrop { background: #1116; }
 form { display: grid; gap: 12px; overflow-wrap: anywhere; }
 form div { display: flex; justify-content: flex-end; gap: 8px; }
