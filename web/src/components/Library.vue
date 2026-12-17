@@ -535,54 +535,68 @@ const renaming = ref(false)
 const fileMenu = ref<HTMLElement>()
 const menuPath = ref('')
 const importInput = ref<HTMLInputElement>()
+const directoryInput = ref<HTMLInputElement>()
 const importStatus = ref('')
 const importing = ref(false)
 let importFolder = '/'
-function chooseImports(path: string) {
+function chooseImports(path: string, directory = false) {
   fileMenu.value?.hidePopover()
   importFolder = path.endsWith('/') ? path : parentOf(path)
-  importInput.value?.click()
+  const picker = directory ? directoryInput : importInput
+  picker.value?.click()
 }
-async function importFiles() {
-  const input = importInput.value
+async function importFiles(event: Event) {
+  const input = event.target as HTMLInputElement
   if (!input?.files?.length || importing.value) return
   const batch = Array.from(input.files)
   const batchId = crypto.randomUUID?.()
   input.value = ''
   const folder = importFolder
+  const directory = input === directoryInput.value
+  const rootName = directory ? batch[0].webkitRelativePath.split('/')[0] : ''
+  const destination = directory ? (folder === '/' ? '' : folder) + rootName + '/' : folder
+  let skipped = 0
   importing.value = true
   const added: string[] = []
   const failures: string[] = []
   try {
-    for (const file of batch) {
+    for (const [i, file] of batch.entries()) {
       if (controller.signal.aborted) return
-      importStatus.value = '正在导入 ' + (added.length + failures.length + 1) + '/' + batch.length
-      if (!/\.md$/i.test(file.name)) {
-        failures.push(file.name + '（仅支持 .md）')
+      const path = directory ? file.webkitRelativePath : file.name
+      const parts = path.split('/')
+      if (directory && (parts.length < 2 || parts[0] !== rootName || parts.at(-1) !== file.name)) {
+        failures.push(file.name + '（无法识别相对路径）')
         continue
       }
+      if (!/\.md$/i.test(file.name) || parts.some(part => part.startsWith('.'))) {
+        skipped++
+        continue
+      }
+      importStatus.value = '正在导入 ' + (i + 1) + '/' + batch.length + ' · ' + path
+      const subfolder = parts.slice(0, -1).join('/')
       try {
         const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
         const result = await fetch('/api/library/import', {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
-          body: JSON.stringify({ folder, name: file.name, content, batchId }), signal: controller.signal,
+          body: JSON.stringify({ folder, subfolder, name: file.name, content, batchId }), signal: controller.signal,
         })
         if (result.status === 201) added.push(await result.text())
-        else failures.push(file.name + (result.status === 422 ? '（正文或文件头格式有误）'
-          : result.status === 400 ? '（文件名或目录无效）' : '（请求失败）'))
+        else failures.push(path + (result.status === 422 ? '（正文或文件头格式有误）'
+          : result.status === 409 ? '（目标路径冲突）' : result.status === 400 ? '（文件名或目录无效）' : '（请求失败）'))
       } catch (error) {
-        failures.push(file.name + (error instanceof TypeError && error.message.includes('encoding')
+        failures.push(path + (error instanceof TypeError && error.message.includes('encoding')
           ? '（请使用 UTF-8）' : '（读取或上传失败，请检查目录）'))
       }
     }
     if (added.length) {
       await load()
       clearSelection()
-      for (let path = folder; path !== '/'; path = parentOf(path)) unfolded.value.add(path)
+      for (let path = destination; path !== '/'; path = parentOf(path)) unfolded.value.add(path)
       unfolded.value.add('/')
-      filter('', folder)
+      filter('', destination)
     }
     importStatus.value = (added.length === 1 ? '已导入 ' + added[0] : '已导入 ' + added.length + ' 篇笔记') +
+      (skipped ? '，跳过 ' + skipped + ' 个非 Markdown 或隐藏文件' : '') +
       (failures.length ? '，失败 ' + failures.length + ' 项：' + failures.join('、') : '')
   } finally {
     importing.value = false
@@ -708,6 +722,55 @@ function context(event: MouseEvent, path: string) {
 }
 const pathNotice = ref('')
 let noticeTimer: number | undefined
+const exporting = ref(false)
+const exportDialog = ref<HTMLDialogElement>()
+const exportPaths = ref<string[]>([])
+const exportSelection = ref(new Set<string>())
+const downloadable = computed(() => exportPaths.value.filter(path => !draftFor(path)?.dirty))
+function previewExport(path: string) {
+  fileMenu.value?.hidePopover()
+  if (exporting.value) return
+  exportPaths.value = picked.value.has(path)
+    ? visiblePaths.value.filter(item => picked.value.has(item) && !item.endsWith('/'))
+    : [path]
+  exportSelection.value = new Set(downloadable.value)
+  exportDialog.value?.showModal()
+}
+async function exportMarkdown() {
+  const files = exportPaths.value.filter(path => exportSelection.value.has(path))
+  if (exporting.value || !files.length) return
+  exportDialog.value?.close()
+  clearTimeout(noticeTimer)
+  if (files.some(p => draftFor(p)?.dirty)) {
+    pathNotice.value = '所选笔记有未保存的修改，请先保存再导出。'
+  } else {
+    exporting.value = true
+    let sent = 0
+    try {
+      for (const source of files) {
+        pathNotice.value = '正在导出 ' + (sent + 1) + '/' + files.length
+        const response = await fetch('/api/library/export', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+          body: JSON.stringify({ source }), signal: controller.signal,
+        })
+        if (!response.ok || !response.headers.get('content-type')?.startsWith('application/octet-stream')) throw new Error()
+        const link = document.createElement('a')
+        const url = URL.createObjectURL(await response.blob())
+        link.href = url
+        link.download = source.split('/').pop()!
+        link.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+        sent++
+      }
+      pathNotice.value = sent === 1 ? '已发起下载' : '已发起 ' + sent + ' 个下载，请允许浏览器下载多个文件。'
+    } catch {
+      pathNotice.value = '导出在「' + files[sent] + '」处停止，已发起 ' + sent + ' 个下载。'
+    } finally {
+      exporting.value = false
+    }
+  }
+  noticeTimer = window.setTimeout(() => { pathNotice.value = '' }, 5000)
+}
 async function copyRelativePaths(path: string) {
   fileMenu.value?.hidePopover()
   const paths = picked.value.has(path)
@@ -948,6 +1011,7 @@ onUnmounted(() => {
     </header>
     <div v-if="pathNotice" role="status" class="path-notice">{{ pathNotice }}</div>
     <input ref="importInput" type="file" accept=".md" multiple hidden @change="importFiles" />
+    <input ref="directoryInput" type="file" webkitdirectory multiple hidden @change="importFiles" />
     <div v-if="importStatus" class="import-status" role="status">
       <span>{{ importStatus }}</span>
       <button v-if="!importing" aria-label="关闭导入提示" @click="importStatus = ''"><X /></button>
@@ -959,12 +1023,44 @@ onUnmounted(() => {
         <button @click="capture(menuPath, false)">剪切 <small>Ctrl+X</small></button>
       </template>
       <button :disabled="importing" @click="chooseImports(menuPath)">导入文件</button>
+      <button :disabled="importing" @click="chooseImports(menuPath, true)">导入文件夹</button>
+      <button v-if="!menuPath.endsWith('/')" :disabled="exporting" @click="previewExport(menuPath)">导出 Markdown</button>
       <button :disabled="!clipboard" @click="paste(menuPath)">粘贴 <small>Ctrl+V</small></button>
       <template v-if="menuPath !== '/' && (!picked.has(menuPath) || picked.size === 1)">
         <button @click="beginRename($event, menuPath)">重命名 <small>F2</small></button>
       </template>
       <button v-if="menuPath !== '/'" class="danger" @click="askTrash(menuPath)">移入回收站 <small>Delete</small></button>
     </div>
+    <dialog ref="exportDialog" class="export-list" aria-labelledby="export-title">
+      <div>
+        <h2 id="export-title">导出 Markdown</h2>
+        <button aria-label="关闭导出预览" @click="exportDialog?.close()"><X /></button>
+      </div>
+      <div>
+        <label>
+          <input type="checkbox" :disabled="!downloadable.length"
+            :checked="!!downloadable.length && exportSelection.size === downloadable.length"
+            :indeterminate="exportSelection.size > 0 && exportSelection.size < downloadable.length"
+            @change="exportSelection = new Set(exportSelection.size === downloadable.length ? [] : downloadable)" />
+          全选
+        </label>
+        <small>已选 {{ exportSelection.size }} / {{ exportPaths.length }} 篇</small>
+      </div>
+      <ul>
+        <li v-for="path in exportPaths" :key="path">
+          <label>
+            <input v-model="exportSelection" type="checkbox" :value="path" :disabled="draftFor(path)?.dirty" />
+            <FileText />
+            <span><b>{{ path.split('/').pop() }}</b><small>{{ path }}</small></span>
+            <small v-if="draftFor(path)?.dirty">请先保存</small>
+          </label>
+        </li>
+      </ul>
+      <footer>
+        <button @click="exportDialog?.close()">取消</button>
+        <button class="download" :disabled="!exportSelection.size" @click="exportMarkdown">下载所选（{{ exportSelection.size }}）</button>
+      </footer>
+    </dialog>
     <LibraryTrash ref="bin" :reload="load" />
     <dialog ref="trashDialog" aria-labelledby="trash-title" @cancel="renaming && $event.preventDefault()">
       <form @submit.prevent="moveToTrash">
@@ -1149,6 +1245,19 @@ dialog { margin: auto; width: min(380px, 92vw); padding: 22px; border: 1px solid
 .trash-paths { margin: 0; padding-left: 20px; max-height: 28vh; overflow: auto; color: var(--muted); }
 button.danger { color: light-dark(#ae332c, #ff938b); }
 form button.danger { background: color-mix(in srgb, currentColor 10%, transparent); }
+dialog.export-list { width: min(680px, 94vw); padding: 20px; }
+.export-list div, .export-list label, .export-list footer { display: flex; align-items: center; gap: 10px; }
+.export-list div { justify-content: space-between; margin-bottom: 10px; }
+.export-list h2 { margin: 0; font-size: 18px; color: var(--ink); }
+.export-list ul { list-style: none; margin: 0 0 14px; padding: 0; max-height: 48vh; overflow: auto; }
+.export-list li { border-top: 1px solid var(--line); padding: 10px 0; }
+.export-list label { cursor: pointer; }
+.export-list input { flex: none; height: auto; accent-color: var(--accent); }
+.export-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.export-list small { display: block; font-size: 12px; }
+.export-list footer { justify-content: flex-end; }
+.export-list .download { background: var(--accent-soft); color: var(--accent); }
+.export-list button:disabled { opacity: .5; cursor: default; }
 dialog::backdrop { background: #1116; }
 form { display: grid; gap: 12px; overflow-wrap: anywhere; }
 form div { display: flex; justify-content: flex-end; gap: 8px; }

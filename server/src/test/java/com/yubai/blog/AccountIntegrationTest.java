@@ -378,6 +378,57 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void folderImportMergesSafelyAndIndexesNestedFiles(@Autowired MockMvc mvc) throws Exception {
+        long id = accounts.createAuthor(admin(), login, "目录导入", password, true).id();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var base = Files.createDirectories(directory.resolve(".authors/" + id + "/笔记"));
+        var original = Files.writeString(Files.createDirectories(base.resolve("作品/卷一")).resolve("序.md"), "原稿");
+        String slug = UUID.randomUUID().toString();
+        var data = new java.util.HashMap<>(java.util.Map.of("folder", "笔记/", "name", "序.md",
+                "batchId", UUID.randomUUID().toString(), "content", "---\nslug: " + slug + "\nvisibility: public\n---\n正文"));
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (String subfolder : java.util.List.of("作品/卷一", "作品/卷二/附录")) {
+            data.put("subfolder", subfolder);
+            mvc.perform(post("/api/library/import").session(session).header("X-Blog-Request","1")
+                    .contentType("application/json").content(mapper.writeValueAsBytes(data))).andExpect(status().isCreated());
+        }
+        assertThat(Files.readString(original)).isEqualTo("原稿");
+        assertThat(Files.readString(base.resolve("作品/卷一/序 2.md"))).contains(slug, "visibility: private");
+        assertThat(Files.readString(base.resolve("作品/卷二/附录/序.md"))).doesNotContain(slug).contains("正文");
+        assertThat(db.queryForList("SELECT source_path FROM library_file_index WHERE owner_id = ?", String.class, id))
+                .containsExactlyInAnyOrder("笔记/作品/卷一/序.md", "笔记/作品/卷一/序 2.md", "笔记/作品/卷二/附录/序.md");
+        for (String invalid : java.util.List.of("新目录/../逃逸", "/根", "作品/.trash", "a\\b", "a//b")) {
+            data.put("subfolder", invalid);
+            mvc.perform(post("/api/library/import").session(session).header("X-Blog-Request","1")
+                    .contentType("application/json").content(mapper.writeValueAsBytes(data))).andExpect(status().isBadRequest());
+        }
+        assertThat(base.resolve("新目录")).doesNotExist();
+    }
+
+    @Test
+    void exportReturnsOwnOriginalBytes(@Autowired MockMvc mvc) throws Exception {
+        long id = accounts.createAuthor(admin(), login, "导出测试", password, true).id();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var root = Files.createDirectories(directory.resolve(".authors/" + id + "/作品"));
+        var file = Files.writeString(root.resolve("序.md"), "\uFEFF---\r\ntitle: 导出\r\n---\r\n原文");
+        String url = "/api/library/export";
+        String body = "{\"source\":\"作品/序.md\"}";
+        mvc.perform(post(url).header("X-Blog-Request","1").contentType("application/json").content(body))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(content().bytes(Files.readAllBytes(file)))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.startsWith("attachment")));
+        for (String invalid : java.util.List.of("作品/", "../other.md", ".trash/other.md", "x.txt")) {
+            mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                    .content("{\"source\":\"" + invalid + "\"}")).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
     void importMarkdownAsPrivate(@Autowired MockMvc mvc) throws Exception {
         long id = accounts.createAuthor(admin(), login, "导入测试", password, true).id();
         var session = new MockHttpSession();

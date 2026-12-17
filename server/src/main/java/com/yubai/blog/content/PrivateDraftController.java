@@ -278,7 +278,7 @@ class PrivateDraftController {
         return prefix + name + (folder ? "/" : "");
     }
 
-    record ImportFile(String folder, String name, String content, UUID batchId) {}
+    record ImportFile(String folder, String name, String content, UUID batchId, String subfolder) {}
 
     @PostMapping("/api/library/import")
     @Access(roles = {ADMIN, AUTHOR})
@@ -292,12 +292,12 @@ class PrivateDraftController {
             throw new ResponseStatusException(BAD_REQUEST);
         validate(name);
         Path parent = resolveFolder(user, folder);
-        String stem = name.substring(0, name.length() - 3);
-        String filename = name;
-        for (int i = 2; Files.exists(parent.resolve(filename), LinkOption.NOFOLLOW_LINKS); i++)
-            filename = stem + " " + i + name.substring(stem.length());
-        String source = folder + filename;
-        if (source.length() > 512) throw new ResponseStatusException(BAD_REQUEST);
+        String subfolder = input.subfolder() == null ? "" : input.subfolder();
+        if (folder.length() + subfolder.length() + name.length() > 512)
+            throw new ResponseStatusException(BAD_REQUEST);
+        String[] parts = subfolder.isEmpty() ? new String[0] : subfolder.split("/", -1);
+        for (String part : parts) validate(part);
+        if (parts.length > 0) folder += subfolder + "/";
         LocalDate today = LocalDate.now();
         // 同一次多选只核对一次目录，单独请求及超时批次重新核对。
         Batch batch = batches.get(user.id());
@@ -308,9 +308,21 @@ class PrivateDraftController {
             batches.put(user.id(), new Batch(input.batchId(), now));
         }
         String raw = MarkdownImport.prepare(name, input.content(), today, slug -> index.contains(user.id(), slug));
-        var post = parser.parse(raw, filename, today, source).post();
+        var post = parser.parse(raw, name, today, folder + name).post();
         if (post.visibility() != Visibility.PRIVATE || post.title().length() > 255 || post.slug().length() > 255)
             throw new ResponseStatusException(UNPROCESSABLE_ENTITY);
+        for (String part : parts) {
+            parent = parent.resolve(part);
+            if (Files.notExists(parent, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(parent);
+            if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS) || !parent.toRealPath().equals(parent))
+                throw new ResponseStatusException(CONFLICT);
+        }
+        String stem = name.substring(0, name.length() - 3);
+        String filename = name;
+        for (int i = 2; Files.exists(parent.resolve(filename), LinkOption.NOFOLLOW_LINKS); i++)
+            filename = stem + " " + i + name.substring(stem.length());
+        String source = folder + filename;
+        if (source.length() > 512) throw new ResponseStatusException(BAD_REQUEST);
         Path temp = Files.createTempFile(parent, ".import-", ".tmp");
         try {
             Files.writeString(temp, raw);
@@ -337,6 +349,26 @@ class PrivateDraftController {
     private record Edit(long user, Path file, String header, String title, byte[] digest) {}
     record OpenRequest(String source) {}
     record Opened(String title, String body, String revision) {}
+
+    @PostMapping(value = "/api/library/export", produces = "application/octet-stream")
+    @Access(roles = {ADMIN, AUTHOR})
+    public org.springframework.http.ResponseEntity<byte[]> exportMarkdown(
+            @RequestAttribute("currentAccount") AccountService.Account user,
+            @RequestBody OpenRequest input) throws IOException {
+        String source = input.source();
+        if (source == null || source.startsWith("/") || !source.toLowerCase(java.util.Locale.ROOT).endsWith(".md"))
+            throw new ResponseStatusException(BAD_REQUEST);
+        int start = source.lastIndexOf('/') + 1;
+        String name = source.substring(start);
+        validate(name);
+        Path file = resolveFolder(user, source.substring(0, start)).resolve(name);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !file.toRealPath().equals(file))
+            throw new ResponseStatusException(NOT_FOUND);
+        var attachment = org.springframework.http.ContentDisposition.attachment()
+                .filename(name, java.nio.charset.StandardCharsets.UTF_8).build();
+        return org.springframework.http.ResponseEntity.ok().header("Content-Disposition", attachment.toString())
+                .cacheControl(org.springframework.http.CacheControl.noStore()).body(Files.readAllBytes(file));
+    }
 
     @PostMapping("/api/library/edit")
     @Access(roles = {ADMIN, AUTHOR})
