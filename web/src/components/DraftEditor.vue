@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, Lock, Save } from 'lucide-vue-next'
+import { Lock, Save } from 'lucide-vue-next'
 
-const props = defineProps<{ folder: string }>()
-const emit = defineEmits<{ finish: [source: string] }>()
+const props = defineProps<{ folder: string, active: boolean }>()
+const emit = defineEmits<{ finish: [source: string], saved: [source: string, title: string, body: string], label: [title: string], changed: [dirty: boolean] }>()
 const titleField = ref<HTMLInputElement>()
 const textField = ref<HTMLTextAreaElement>()
 const title = ref('')
@@ -18,6 +18,9 @@ let revision: string | undefined
 let timer: number | undefined
 let writing: Promise<void> | undefined
 
+watch(title, value => emit('label', value.trim() || '未命名'))
+watch(dirty, value => emit('changed', value))
+defineExpose({ finish })
 watch([title, body], () => {
   dirty.value = true
   clearTimeout(timer)
@@ -43,6 +46,7 @@ async function write() {
     const data = await response.json()
     source.value = data.source
     revision = data.revision
+    emit('saved', data.source, snapshot.title.trim() || '未命名', snapshot.body)
     dirty.value = title.value !== snapshot.title || body.value !== snapshot.body
   } catch {
     error.value = '暂时无法确认保存结果，请保留当前内容。'
@@ -79,7 +83,7 @@ function enterBody(event: KeyboardEvent) {
   textField.value?.focus()
 }
 function shortcut(event: KeyboardEvent) {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+  if (props.active && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault()
     save()
   }
@@ -105,7 +109,6 @@ onUnmounted(() => {
 <template>
   <div class="writer">
     <header>
-      <button :disabled="leaving" @click="finish"><ArrowLeft />返回</button>
       <span>{{ source || (folder === '/' ? '根目录' : folder) }}</span>
       <small><Lock />私人</small>
       <button v-if="conflict" @click="copy">另存副本</button>
@@ -127,16 +130,16 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.writer { height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-size: 14px; }
+.writer { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-size: 14px; }
 header, button, small, p { display: flex; align-items: center; gap: 7px; }
-header { padding: 8px 18px; border-bottom: 1px solid var(--line); }
+header { padding: 3px 14px; border-bottom: 1px solid var(--line); }
 header span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 small { color: var(--accent); margin-inline: 8px; }
 svg { width: 16px; height: 16px; }
 button { color: inherit; cursor: pointer; padding: 9px; background: none; border: 0; border-radius: 6px; }
 button:hover { background: var(--surface); }
 button:disabled { cursor: default; color: var(--muted); }
-.page { width: min(880px, 90vw); margin: 0 auto; padding-top: clamp(24px, 7vh, 78px); flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.page { width: min(820px, 88%); margin: 0 auto; padding-top: clamp(20px, 4vh, 48px); flex: 1; display: flex; flex-direction: column; min-height: 0; }
 input, textarea { width: 100%; color: inherit; background: transparent; border: 0; padding: 0; outline: none; caret-color: var(--accent); }
 input { font: 700 34px/1.5 var(--serif); margin-bottom: 20px; }
 textarea { resize: none; flex: 1; font: 17px/1.95 var(--sans); padding-bottom: 12vh; }

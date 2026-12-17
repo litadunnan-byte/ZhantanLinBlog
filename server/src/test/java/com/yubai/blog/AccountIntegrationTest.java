@@ -143,7 +143,18 @@ class AccountIntegrationTest {
         var values = new java.util.HashMap<String, String>();
         values.put("title", "New");
         values.put("body", "---\nvisibility: public\n---\nsecret");
-        var parent = java.nio.file.Files.createDirectories(directory.resolve("sub"));
+        String folders = "/api/library/folders";
+        String child = mapper.writeValueAsString(java.util.Map.of("parent", "/", "name", "sub"));
+        mvc.perform(get(folders)).andExpect(status().isUnauthorized());
+        mvc.perform(post(folders).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(child.replace("sub", "../bad"))).andExpect(status().isBadRequest());
+        mvc.perform(post(folders).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(child)).andExpect(status().isCreated()).andExpect(content().string("sub/"));
+        mvc.perform(post(folders).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(child)).andExpect(status().isConflict());
+        mvc.perform(get(folders).session(session)).andExpect(jsonPath("$").value(org.hamcrest.Matchers.hasItem("sub/")))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(".authors"))));
+        var parent = directory.resolve("sub");
         String url = "/api/library/drafts";
         values.put("folder", "../");
         mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")

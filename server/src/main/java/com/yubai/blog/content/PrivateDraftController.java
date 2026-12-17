@@ -28,6 +28,72 @@ class PrivateDraftController {
         this.json = json;
     }
 
+    record Folder(String parent, String name) {}
+
+    @GetMapping("/api/library/folders")
+    @Access(roles = {ADMIN, AUTHOR})
+    public java.util.List<String> folders(@RequestAttribute("currentAccount") AccountService.Account user)
+            throws IOException {
+        Path root = properties.resolvedContentDir().toRealPath();
+        if (user.role() == AUTHOR) {
+            Path authors = root.resolve(".authors");
+            if (!Files.isDirectory(authors, LinkOption.NOFOLLOW_LINKS) || !authors.toRealPath().equals(authors))
+                return java.util.List.of();
+            root = authors.resolve(Long.toString(user.id()));
+            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !root.toRealPath().equals(root))
+                return java.util.List.of();
+        }
+        var result = new java.util.ArrayList<String>();
+        collect(root, root, result);
+        return result;
+    }
+
+    private void collect(Path root, Path parent, java.util.List<String> result) throws IOException {
+        try (var children = Files.newDirectoryStream(parent)) {
+            for (Path child : children) {
+                if (child.getFileName().toString().startsWith(".")
+                        || !Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
+                        || !child.toRealPath().equals(child)) continue;
+                result.add(root.relativize(child).toString().replace('\\', '/') + "/");
+                collect(root, child, result);
+            }
+        }
+    }
+
+    @PostMapping("/api/library/folders")
+    @Access(roles = {ADMIN, AUTHOR})
+    @ResponseStatus(CREATED)
+    public String createFolder(@RequestAttribute("currentAccount") AccountService.Account user,
+                               @RequestBody Folder input) throws IOException {
+        String folder = "/".equals(input.parent()) ? "" : input.parent();
+        if (folder == null || (!folder.isEmpty() && !folder.endsWith("/")) || input.name() == null)
+            throw new ResponseStatusException(BAD_REQUEST);
+        validate(input.name());
+        try {
+            Files.createDirectory(resolveFolder(user, folder).resolve(input.name()));
+            return folder + input.name() + "/";
+        } catch (FileAlreadyExistsException ex) {
+            throw new ResponseStatusException(CONFLICT);
+        }
+    }
+
+    private Path resolveFolder(AccountService.Account user, String folder) throws IOException {
+        Path root = properties.resolvedContentDir().toRealPath();
+        if (user.role() == AUTHOR) {
+            root = authorDirectory(authorDirectory(root, ".authors"), Long.toString(user.id()));
+        }
+        Path parent = root;
+        if (!folder.isEmpty()) {
+            for (String part : folder.substring(0, folder.length() - 1).split("/", -1)) {
+                validate(part);
+                parent = parent.resolve(part);
+                if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)
+                        || !parent.toRealPath().equals(parent)) throw new ResponseStatusException(BAD_REQUEST);
+            }
+        }
+        return parent;
+    }
+
     record Draft(String title, String folder, String body, String revision) {}
     record Saved(String source, String revision) {}
     private record Edit(long user, Path file, String header, byte[] digest) {}
@@ -48,19 +114,7 @@ class PrivateDraftController {
         String source = folder + name + ".md";
         if (source.length() > 512) throw new ResponseStatusException(BAD_REQUEST);
         try {
-            Path root = properties.resolvedContentDir().toRealPath();
-            if (user.role() == AUTHOR) {
-                root = authorDirectory(authorDirectory(root, ".authors"), Long.toString(user.id()));
-            }
-            Path parent = root;
-            if (!folder.isEmpty()) {
-                for (String part : folder.substring(0, folder.length() - 1).split("/", -1)) {
-                    validate(part);
-                    parent = parent.resolve(part);
-                    if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)
-                            || !parent.toRealPath().equals(parent)) throw new ResponseStatusException(BAD_REQUEST);
-                }
-            }
+            Path parent = resolveFolder(user, folder);
             String revision = draft.revision();
             Edit previous = null;
             if (revision != null) {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, watch, onMounted, onUnmounted, ref } from 'vue'
-import { History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
+import { computed, nextTick, watch, onMounted, onUnmounted, ref } from 'vue'
+import { History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, FolderPlus, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { buildTree as categoryTree, categoryPath, includesCategory, type Branch as Category } from '../lib/catalog'
 import DraftEditor from './DraftEditor.vue'
 import { owner } from '../lib/profile'
@@ -67,13 +67,73 @@ function directory(note: Note) {
 const treeMode = ref(false)
 const unfolded = ref(new Set<string>())
 type Branch = { path: string, name: string, children: Map<string, Branch>, files: Note[] }
-function buildTree(items: Note[]) {
+const directories = ref<string[]>([])
+const creatingIn = ref('')
+const folderName = ref('')
+const folderError = ref('')
+const creating = ref(false)
+const newMenu = ref('')
+const menuPosition = ref({})
+function closeNewMenu() {
+  newMenu.value = ''
+}
+function toggleNewMenu(path: string, event: MouseEvent) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const below = window.innerHeight - rect.bottom
+  menuPosition.value = {
+    right: window.innerWidth - rect.right + 'px',
+    ...(below < 100 && rect.top > below
+      ? { bottom: window.innerHeight - rect.top + 4 + 'px' }
+      : { top: rect.bottom + 4 + 'px' }),
+  }
+  newMenu.value = newMenu.value === path ? '' : path
+}
+function dismissNewMenu() {
+  document.querySelector<HTMLButtonElement>('.add-note[aria-expanded=true]')?.focus()
+  newMenu.value = ''
+}
+async function beginFolder(path: string) {
+  if (creating.value) return
+  creatingIn.value = path
+  folderName.value = folderError.value = ''
+  unfolded.value.add(path)
+  await nextTick()
+  document.querySelector<HTMLInputElement>('.new-folder input')?.focus()
+}
+async function createFolder() {
+  if (creating.value || !folderName.value.trim()) return
+  creating.value = true
+  folderError.value = ''
+  try {
+    const response = await fetch('/api/library/folders', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify({ parent: creatingIn.value, name: folderName.value.trim() }),
+    })
+    if (!response.ok) {
+      folderError.value = response.status === 409 ? '名称已存在，请换个名字。'
+        : response.status === 400 ? '名称无效，请检查特殊字符。' : '创建失败，请检查目录和登录状态。'
+      return
+    }
+    const path = await response.text()
+    directories.value.push(path)
+    if (crypto.subtle) folderIds.set(...await identify(path))
+    creatingIn.value = ''
+    filter('', path)
+    await nextTick()
+    document.querySelector('.entry .folder-name[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
+  } catch {
+    folderError.value = '无法确认结果，请刷新目录。'
+  } finally {
+    creating.value = false
+  }
+}
+function buildTree(items: Note[], folders: string[]) {
   const root: Branch = { path: '/', name: '根目录', children: new Map(), files: [] }
   const branches = new Map([['/', root]])
-  for (const note of items) {
+  function ensure(source: string) {
     let node = root
     let path = ''
-    for (const name of note.source.split('/').slice(0, -1)) {
+    for (const name of source.split('/').slice(0, -1)) {
       path += name + '/'
       if (!node.children.has(name)) {
         const child: Branch = { path, name, children: new Map(), files: [] }
@@ -82,11 +142,13 @@ function buildTree(items: Note[]) {
       }
       node = node.children.get(name)!
     }
-    node.files.push(note)
+    return node
   }
+  for (const path of folders) ensure(path)
+  for (const note of items) ensure(note.source).files.push(note)
   return branches
 }
-const branches = computed(() => buildTree(notes.value))
+const branches = computed(() => buildTree(notes.value, directories.value))
 const rows = computed(() => {
   const visible: { node: Branch, depth: number, file?: Note }[] = []
   function visit(node: Branch, depth: number) {
@@ -207,7 +269,7 @@ function save() {
       expanded: [...unfolded.value].map(path => folderIds.get(path)),
       folder: folderIds.get(folder.value),
       current: ids.get(selected.value),
-      tabs: tabs.value.map(path => ({ id: ids.get(path), y: positions.get(path) ?? 0 })),
+      tabs: tabs.value.filter(path => ids.has(path)).map(path => ({ id: ids.get(path), y: positions.get(path) ?? 0 })),
     }))
   } catch {
     // 禁用本地存储时仍可在当前页面切换标签。
@@ -262,10 +324,14 @@ async function load() {
     if (!response.ok) throw new Error()
     const incoming: Note[] = await response.json()
     const hashes = crypto.subtle ? await Promise.all(incoming.map(n => identify(n.source))) : []
-    const paths = [...buildTree(incoming).keys()]
-    const directories = crypto.subtle ? await Promise.all(paths.map(identify)) : []
+    const folderResponse = await fetch('/api/library/folders', { cache: 'no-store', signal: controller.signal })
+    if (!folderResponse.ok) throw new Error()
+    const folders: string[] = await folderResponse.json()
+    const paths = [...buildTree(incoming, folders).keys()]
+    const directoryHashes = crypto.subtle ? await Promise.all(paths.map(identify)) : []
     if (controller.signal.aborted) return
-    folderIds = new Map(directories)
+    directories.value = folders
+    folderIds = new Map(directoryHashes)
     if (!initialized) unfolded.value.add('/')
     else {
       const available = new Set(paths)
@@ -283,8 +349,8 @@ async function load() {
       }
       initialized = true
     } else {
-      tabs.value = tabs.value.filter(path => bySource.value.has(path))
-      if (!active.value) selected.value = tabs.value[0] ?? ''
+      tabs.value = tabs.value.filter(path => draftFor(path) || bySource.value.has(path))
+      if (!active.value && !draftFor(selected.value)) selected.value = tabs.value[0] ?? ''
       if (!selected.value) {
         list.value = true
         focus.value = false
@@ -299,30 +365,74 @@ async function load() {
     busy.value = false
   }
 }
-const writing = ref('')
-async function finishDraft(source: string) {
-  writing.value = ''
-  if (!source) return
-  await load()
-  const note = bySource.value.get(source)
-  if (note) {
-    filter('', directory(note))
-    open(note)
+type DraftTab = { id: number, path: string, folder: string, title: string, dirty: boolean }
+const drafts = ref<DraftTab[]>([])
+const editors = new Map<number, InstanceType<typeof DraftEditor>>()
+let nextDraft = 0
+function draftFor(path: string) {
+  return drafts.value.find(d => d.path === path)
+}
+function startDraft(path: string) {
+  newMenu.value = ''
+  const id = ++nextDraft
+  const key = 'draft:' + id
+  drafts.value.push({ id, path: key, folder: path, title: '未命名', dirty: false })
+  tabs.value.push(key)
+  selected.value = key
+  if (matchMedia('(max-width: 700px)').matches) list.value = false
+}
+function selectTab(path: string) {
+  const note = bySource.value.get(path)
+  if (note) open(note)
+  else selected.value = path
+}
+watch(selected, () => {
+  strip.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
+async function savedDraft(draft: DraftTab, source: string, title: string, body: string) {
+  const previous = draft.path
+  const now = new Date()
+  const note: Note = { source, title, body, visibility: 'PRIVATE', category: '未分类', tags: [],
+    updated: now.toLocaleDateString('sv-SE'), modifiedAt: now.getTime(), excerpt: body.slice(0, 120) }
+  const index = notes.value.findIndex(item => item.source === source)
+  if (index < 0) notes.value.unshift(note)
+  else notes.value[index] = note
+  if (previous !== source) {
+    draft.path = source
+    tabs.value = tabs.value.map(path => path === previous ? source : path)
+    if (selected.value === previous) selected.value = source
+    sync({ source })
+    if (crypto.subtle) ids.set(...await identify(source))
+    save()
   }
+}
+async function closeTab(path: string) {
+  const draft = draftFor(path)
+  if (!draft) return close(path)
+  await editors.get(draft.id)?.finish()
+  if (drafts.value.includes(draft)) selected.value = draft.path
+}
+function removeDraft(draft: DraftTab) {
+  if (!drafts.value.includes(draft)) return
+  drafts.value = drafts.value.filter(d => d.id !== draft.id)
+  close(draft.path)
 }
 const profile = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
 const expanded = ref(false)
 function outside(event: Event) {
+  if (!(event.target as Element).closest('.add-note, .new-options')) newMenu.value = ''
   if (!profile.value?.contains(event.target as Node)) expanded.value = false
 }
 onMounted(() => {
+  window.addEventListener('resize', closeNewMenu)
   window.addEventListener('pagehide', save)
   document.addEventListener('pointerdown', outside)
   document.addEventListener('focusin', outside)
   load()
 })
 onUnmounted(() => {
+  window.removeEventListener('resize', closeNewMenu)
   save()
   window.removeEventListener('pagehide', save)
   controller.abort()
@@ -332,8 +442,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <DraftEditor v-if="writing" :folder="writing" @finish="finishDraft" />
-  <div v-show="!writing" class="library">
+  <div class="library">
     <header>
       <button title="导航" :aria-pressed="nav && !focus" @click="nav = focus || !nav; focus = false"><PanelLeft /></button>
       <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
@@ -351,14 +460,14 @@ onUnmounted(() => {
           <a href="/"><ArrowLeft />返回博客</a>
 
           <button class="desktop" disabled><Settings />{{ admin ? '站点设置' : '个人设置' }}<small>未开放</small></button>
-          <button :disabled="pending" @click="$emit('logout')"><LogOut />退出登录</button>
+          <button :disabled="pending || drafts.some(d => d.dirty)" @click="$emit('logout')"><LogOut />退出登录</button>
           <p v-if="error" role="alert">{{ error }}</p>
         </div>
       </div>
     </header>
     <p v-if="syncError" role="alert">收藏或阅读记录同步失败，请刷新后重试。</p>
     <div class="panes">
-      <nav v-if="nav && !focus">
+      <nav v-if="nav && !focus" @scroll="closeNewMenu">
         <button v-for="f in filters" :key="f.key" :aria-pressed="!folder && !category && !tag && scope === f.key" @click="filter(f.key)">
           <component :is="f.icon" />{{ f.name }}<small>{{ collection(f.key).length }}</small>
         </button>
@@ -400,12 +509,24 @@ onUnmounted(() => {
               <ChevronRight />
             </button>
             <i v-else />
-            <button :title="node.path" :aria-pressed="folder === node.path"
+            <button class="folder-name" :title="node.path" :aria-pressed="folder === node.path"
               @click="treeMode ? toggle(node.path) : filter('', node.path)">
               <Folder /><span>{{ node.name }}</span>
             </button>
-            <button class="add-note" :title="'在' + node.name + '中新建私人笔记'"
-              :aria-label="'在' + node.name + '中新建私人笔记'" @click="writing = node.path">+</button>
+            <button class="add-note" :title="'在' + node.name + '中新建'" :disabled="creating"
+              :aria-expanded="newMenu === node.path" :aria-label="'在' + node.name + '中新建'"
+              @click="toggleNewMenu(node.path, $event)" @keydown.esc="dismissNewMenu">+</button>
+            <div v-if="newMenu === node.path" class="new-options" :style="menuPosition" @keydown.esc="dismissNewMenu">
+              <button @click="startDraft(node.path)"><PenLine />新建笔记</button>
+              <button @click="newMenu = ''; beginFolder(node.path)"><FolderPlus />新建文件夹</button>
+            </div>
+            <div v-if="creatingIn === node.path" class="new-folder">
+              <input v-model="folderName" :readonly="creating" aria-label="新文件夹名称" placeholder="文件夹名称"
+                maxlength="120" @keydown.enter.prevent="!$event.isComposing && createFolder()"
+                @keydown.esc="!creating && (creatingIn = '')" />
+              <small v-if="folderError" role="alert">{{ folderError }}</small>
+              <small v-else>Enter 创建 · Esc 取消</small>
+            </div>
           </template>
         </div>
       </nav>
@@ -427,13 +548,19 @@ onUnmounted(() => {
         <p v-if="!busy && !results.length">{{ failed ? '读取失败' : query ? '没有匹配的文章' : scope === 'favorites' ? '点击正文上方的星标即可收藏' : scope === 'recent' ? '暂无打开记录' : '暂无文章' }}</p>
       </section>
       <div class="reading">
-        <div v-if="tabs.length && !failed" ref="strip" class="tabs" aria-label="已打开的文章">
+        <div v-if="tabs.length && (!failed || drafts.length)" ref="strip" class="tabs" aria-label="已打开的文章">
           <div v-for="path in tabs" :key="path" :aria-current="selected === path">
-            <button :title="path" @click="open(bySource.get(path)!)">{{ bySource.get(path)?.title }}</button>
-            <button :aria-label="'关闭 ' + bySource.get(path)?.title" @click="close(path)"><X /></button>
+            <button :title="path" @click="selectTab(path)">{{ draftFor(path)?.dirty ? '• ' : '' }}{{ (draftFor(path)?.title ?? bySource.get(path)?.title) }}</button>
+            <button :aria-label="'关闭 ' + (draftFor(path)?.title ?? bySource.get(path)?.title)" @click="closeTab(path)"><X /></button>
           </div>
         </div>
-      <article v-if="active" ref="reader" :key="active.source" @scroll="remember">
+        <DraftEditor v-for="draft in drafts" :key="draft.id" v-show="selected === draft.path"
+          :ref="el => el ? editors.set(draft.id, el as InstanceType<typeof DraftEditor>) : editors.delete(draft.id)"
+          :active="selected === draft.path" :folder="draft.folder"
+          @label="draft.title = $event" @changed="draft.dirty = $event"
+          @saved="(source, title, body) => savedDraft(draft, source, title, body)"
+          @finish="removeDraft(draft)" />
+      <article v-if="active && !draftFor(selected)" ref="reader" :key="active.source" @scroll="remember">
         <div>
           <aside>
             <small>{{ active.source }} · 只读</small>
@@ -446,7 +573,7 @@ onUnmounted(() => {
           <pre>{{ active.body }}</pre>
         </div>
       </article>
-      <article v-else><p>{{ busy ? '正在读取…' : failed ? '读取失败，请刷新重试' : '从列表选择文章开始阅读' }}</p></article>
+      <article v-else-if="!draftFor(selected)"><p>{{ busy ? '正在读取…' : failed ? '读取失败，请刷新重试' : '从列表选择文章开始阅读' }}</p></article>
       </div>
     </div>
   </div>
@@ -492,8 +619,19 @@ section .facet-clear { display: flex; justify-content: space-between; padding: 7
 .tree-heading h2 { margin: 0 9px; }
 .tree-heading button { width: auto; font-size: 12px; padding: 6px; }
 .entry button { min-width: 0; padding: 7px 4px; gap: 5px; }
+.entry:has(.new-folder) { flex-wrap: wrap; }
+.new-options {
+  position: fixed; z-index: 5; width: 150px; padding: 4px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); box-shadow: 0 4px 16px #0002;
+}
+.new-options button { padding: 8px; font-size: 13px; }
+.entry .folder-name { flex: 1; }
+.new-folder { flex: 0 0 100%; padding: 4px; min-width: 0; }
+.new-folder input { width: 100%; }
+.new-folder small { display: block; padding-top: 5px; }
 .entry .add-note { flex: 0 0 28px; justify-content: center; font-size: 20px; line-height: 1; color: var(--muted); }
-.entry .add-note:hover { background: var(--accent-soft); color: var(--accent); }
+.entry .add-note:hover, .entry .add-note[aria-expanded=true] { background: var(--accent-soft); color: var(--accent); }
 @media (pointer: coarse), (hover: none) { .entry .add-note { display: none; } }
 .entry span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .entry .toggle, .entry i { flex: 0 0 24px; }
