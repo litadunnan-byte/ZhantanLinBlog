@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, watch, onMounted, onUnmounted, ref } from 'vue'
 import { History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
+import { buildTree as categoryTree, categoryPath, includesCategory, type Branch as Category } from '../lib/catalog'
 import { owner } from '../lib/profile'
 
 const props = defineProps<{ accountId: number, admin: boolean, review: boolean, name: string, pending: boolean, error: string }>()
 defineEmits(['logout'])
-type Note = { source: string, title: string, updated: string, modifiedAt: number, visibility: 'PUBLIC' | 'PRIVATE', excerpt: string, body: string }
+type Note = { category: string, tags: string[], source: string, title: string, updated: string, modifiedAt: number, visibility: 'PUBLIC' | 'PRIVATE', excerpt: string, body: string }
 const views = { title: '纯标题', status: '时间状态', excerpt: '含摘要' }
 const view = ref<keyof typeof views>('status')
 const notes = ref<Note[]>([])
@@ -114,7 +115,40 @@ function collection(key: string) {
   if (key === 'favorites') return notes.value.filter(n => favorites.value.has(n.source))
   return key ? notes.value.filter(n => n.visibility === key) : notes.value
 }
+const category = ref('')
+const tag = ref('')
+const expandedCategories = ref(new Set<string>())
+const categories = computed(() => categoryTree(notes.value.map(n => ({ category: n.category ?? '' }))))
+const categoryRows = computed(() => {
+  const items: { node: Category, depth: number }[] = []
+  function visit(nodes: Map<string, Category>, depth: number) {
+    for (const node of nodes.values()) {
+      items.push({ node, depth })
+      if (expandedCategories.value.has(node.path)) visit(node.children, depth + 1)
+    }
+  }
+  visit(categories.value, 0)
+  return items
+})
+function toggleCategory(path: string) {
+  if (!expandedCategories.value.delete(path)) expandedCategories.value.add(path)
+}
+const tagCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const note of notes.value) {
+    for (const name of new Set(note.tags ?? [])) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  return [...counts].sort(([a, x], [b, y]) => y - x || a.localeCompare(b, 'zh-CN'))
+})
+function selectFacet(kind: 'category' | 'tag', value: string) {
+  const target = kind === 'category' ? category : tag
+  const next = target.value === value ? '' : value
+  filter('')
+  target.value = next
+}
 const results = computed(() => collection(scope.value).filter(n =>
+  (!category.value || includesCategory(categoryPath(n.category ?? ''), category.value)) &&
+  (!tag.value || n.tags?.includes(tag.value)) &&
   (!folder.value || directory(n) === folder.value) &&
   (n.title + ' ' + n.source).toLowerCase().includes(query.value.trim().toLowerCase())))
 const bySource = computed(() => new Map(notes.value.map(note => [note.source, note])))
@@ -204,6 +238,7 @@ function close(path: string) {
 }
 function filter(key: string, path = '') {
   if (key === 'recent' || key === 'favorites') sync()
+  category.value = tag.value = ''
   scope.value = key
   folder.value = path
   query.value = ''
@@ -311,9 +346,30 @@ onUnmounted(() => {
     <p v-if="syncError" role="alert">收藏或阅读记录同步失败，请刷新后重试。</p>
     <div class="panes">
       <nav v-if="nav && !focus">
-        <button v-for="f in filters" :key="f.key" :aria-pressed="!folder && scope === f.key" @click="filter(f.key)">
+        <button v-for="f in filters" :key="f.key" :aria-pressed="!folder && !category && !tag && scope === f.key" @click="filter(f.key)">
           <component :is="f.icon" />{{ f.name }}<small>{{ collection(f.key).length }}</small>
         </button>
+        <details class="facets">
+          <summary>分类</summary>
+          <div v-for="{ node, depth } in categoryRows" :key="node.path" class="entry"
+            :style="{ paddingLeft: Math.min(depth, 6) * 12 + 'px' }">
+            <button v-if="node.children.size" class="toggle" :aria-expanded="expandedCategories.has(node.path)"
+              :aria-label="'展开或收起' + node.name" @click="toggleCategory(node.path)"><ChevronRight /></button>
+            <i v-else />
+            <button :title="node.path" :aria-pressed="category === node.path" @click="selectFacet('category', node.path)">
+              <span>{{ node.name }}</span><small>{{ node.count }}</small>
+            </button>
+          </div>
+          <p v-if="!categoryRows.length">暂无分类</p>
+        </details>
+        <details class="facets">
+          <summary>标签</summary>
+          <div class="tags">
+            <button v-for="[name, count] in tagCounts" :key="name" :aria-pressed="tag === name"
+              @click="selectFacet('tag', name)">{{ name }} <small>{{ count }}</small></button>
+          </div>
+          <p v-if="!tagCounts.length">暂无标签</p>
+        </details>
         <div class="tree-heading">
           <h2>文件目录</h2>
           <button :aria-pressed="treeMode" title="切换文件树模式" @click="treeMode = !treeMode; save()">
@@ -345,6 +401,9 @@ onUnmounted(() => {
             <option v-for="(label, key) in views" :key="key" :value="key">{{ label }}</option>
           </select>
         </div>
+        <button v-if="category || tag" class="facet-clear" title="取消筛选" @click="filter('')">
+          {{ category || '#' + tag }}<X />
+        </button>
         <button v-for="n in results" :key="n.source" :title="n.source" :aria-current="active === n" @click="open(n)">
           <b><Star v-if="favorites.has(n.source)" class="marked" aria-label="已收藏" />{{ n.title }}</b>
           <small v-if="view !== 'title'">{{ scope === 'edited' ? editTime.format(n.modifiedAt) : n.updated }} · {{ n.visibility === 'PUBLIC' ? '公开' : '私人' }}</small>
@@ -408,6 +467,11 @@ nav, section, article { overflow: auto; background: var(--bg); }
 nav, section { border-right: 1px solid var(--line); padding: 14px 10px; }
 nav { width: 215px; background: var(--surface); }
 section { width: 285px; }
+.facets { border-top: 1px solid var(--line); padding: 4px 0; }
+summary { padding: 8px 9px; cursor: pointer; font-weight: 500; }
+.tags { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px; }
+.tags button { width: auto; max-width: 100%; border: 1px solid var(--line); padding: 5px 7px; font-size: 13px; }
+section .facet-clear { display: flex; justify-content: space-between; padding: 7px 10px; background: var(--accent-soft); color: var(--accent); }
 .tree-heading, .entry { display: flex; align-items: center; }
 .tree-heading { margin: 20px 0 6px; justify-content: space-between; }
 .tree-heading h2 { margin: 0 9px; }

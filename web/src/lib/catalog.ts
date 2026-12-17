@@ -23,7 +23,7 @@ export interface Branch {
   children: Map<string, Branch>
 }
 
-export function buildTree(posts: PublicPost[]) {
+export function buildTree(posts: Pick<PublicPost, 'category'>[]) {
   const root = new Map<string, Branch>()
   for (const post of posts) {
     let children = root

@@ -98,10 +98,12 @@ class AccountIntegrationTest {
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         var own = java.nio.file.Files.createDirectories(directory.resolve(".authors/" + author.id()));
         java.nio.file.Files.writeString(directory.resolve("admin.md"), "# Admin");
-        var draft = java.nio.file.Files.writeString(own.resolve("draft.md"), "---\nupdated: 2020-01-01\n---\n# Author");
+        var draft = java.nio.file.Files.writeString(own.resolve("draft.md"), "---\nupdated: 2020-01-01\ncategory: Notes/Sub\ntags: [Test]\n---\n# Author");
         long edited = 1760000000123L;
         java.nio.file.Files.setLastModifiedTime(draft, java.nio.file.attribute.FileTime.fromMillis(edited));
         mvc.perform(get("/api/library/mine").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].category").value("Notes/Sub"))
+                .andExpect(jsonPath("$[0].tags[0]").value("Test"))
                 .andExpect(jsonPath("$[0].modifiedAt").value(edited))
                 .andExpect(jsonPath("$[0].source").value("draft.md")).andExpect(jsonPath("$[1]").doesNotExist());
         String source = "admin.md";

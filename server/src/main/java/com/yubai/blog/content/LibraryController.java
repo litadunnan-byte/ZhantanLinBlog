@@ -28,7 +28,8 @@ class LibraryController {
         this.content = content;
     }
 
-    record Note(String source, String title, Visibility visibility, LocalDate updated, long modifiedAt, String excerpt, String body) {}
+    record Note(String source, String title, Visibility visibility, LocalDate updated, long modifiedAt,
+                String category, List<String> tags, String excerpt, String body) {}
 
     @GetMapping
     @Access(roles = AccountService.Role.ADMIN)
@@ -45,7 +46,8 @@ class LibraryController {
     private List<Note> list(List<MarkdownDocument> documents) {
         return documents.stream()
                 .map(d -> new Note(d.post().source(), d.post().title(), d.post().visibility(),
-                        d.updated(), d.modifiedAt().toEpochMilli(), d.post().excerpt(), d.body()))
+                        d.updated(), d.modifiedAt().toEpochMilli(), d.post().category(), d.post().tags(),
+                        d.post().excerpt(), d.body()))
                 .sorted(Comparator.comparing(Note::updated).reversed())
                 .toList();
     }
