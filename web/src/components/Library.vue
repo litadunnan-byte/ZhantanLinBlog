@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, watch, onMounted, onUnmounted, ref, shallowReactive } from 'vue'
-import { PanelRight } from 'lucide-vue-next'
+import { PanelRight, Search } from 'lucide-vue-next'
+import QuickPanel from './QuickPanel.vue'
 import LibraryOutline from './LibraryOutline.vue'
 import NoteProperties from './NoteProperties.vue'
 import { indexBacklinks, noteResolver } from '../lib/backlinks'
@@ -1126,6 +1127,36 @@ async function rename(paths = [oldPath.value]) {
   }
 }
 const profile = ref<HTMLElement>()
+const quick = ref<InstanceType<typeof QuickPanel>>()
+const quickTrigger = ref<HTMLButtonElement>()
+function showPanel(value: Panel) {
+  focus.value = false
+  outline.value = true
+  panel.value = value
+}
+const commands = computed(() => {
+  const items = [
+    { title: focus.value ? '退出专注阅读' : '专注阅读', run: () => { focus.value = !focus.value } },
+    { title: '显示导航', run: () => { focus.value = false; nav.value = true } },
+    { title: '显示文章列表', run: () => { focus.value = false; list.value = true } },
+  ]
+  if (selected.value) items.push(
+    { title: '文章大纲', run: () => showPanel('outline') },
+    { title: '笔记属性', run: () => showPanel('properties') },
+    { title: '反向引用', run: () => showPanel('links') },
+  )
+  const path = selected.value
+  if (active.value && !saving.value) items.push({
+    title: favorites.value.has(path) ? '取消收藏' : '收藏笔记',
+    run: () => { void toggleFavorite(path) },
+  })
+  if (!busy.value && !failed.value && !renaming.value && !matchMedia('(pointer: coarse), (hover: none)').matches) {
+    const target = folder.value || (active.value ? parentOf(path) : '/')
+    items.unshift({ title: '新建笔记 · ' + target, run: () => startDraft(target) })
+  }
+  if (!busy.value) items.push({ title: '刷新文件', run: () => { void load() } })
+  return items
+})
 const trigger = ref<HTMLButtonElement>()
 const expanded = ref(false)
 function outside(event: Event) {
@@ -1161,10 +1192,12 @@ onUnmounted(() => {
 
 <template>
   <div class="library">
+    <QuickPanel ref="quick" :notes="notes" :recent="recent" :commands="commands" @open="selectTab" @execute="quickTrigger?.blur()" />
     <header>
       <button title="导航" :aria-pressed="nav && !focus" @click="nav = focus || !nav; focus = false"><PanelLeft /></button>
       <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
       <strong>{{ admin ? '知识库' : '创作中心' }}</strong>
+      <button ref="quickTrigger" title="快捷面板 (Ctrl+K)" aria-label="快捷面板" @click="quick?.show()"><Search /></button>
       <button title="刷新文件" :disabled="busy" @click="load()"><RefreshCw /></button>
       <button v-if="!focus" title="大纲、属性与反向引用" aria-label="大纲、属性与反向引用" :aria-pressed="outline" @click="outline = !outline"><PanelRight /></button>
       <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
