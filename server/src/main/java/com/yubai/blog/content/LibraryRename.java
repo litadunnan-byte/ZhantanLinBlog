@@ -126,7 +126,7 @@ class LibraryRename {
         }
     }
 
-    private static void replace(Path path, String expected, String updated) throws IOException {
+    static void replace(Path path, String expected, String updated) throws IOException {
         Path temp = Files.createTempFile(path.getParent(), ".rename-", ".tmp");
         try {
             Files.writeString(temp, updated);

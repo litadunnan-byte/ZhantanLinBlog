@@ -129,7 +129,7 @@ class PrivateDraftController {
         }
     }
 
-    private Path resolveFolder(AccountService.Account user, String folder) throws IOException {
+    Path resolveFolder(AccountService.Account user, String folder) throws IOException {
         Path root = properties.resolvedContentDir().toRealPath();
         if (user.role() == AUTHOR) {
             root = authorDirectory(authorDirectory(root, ".authors"), Long.toString(user.id()));
@@ -349,6 +349,40 @@ class PrivateDraftController {
     private record Edit(long user, Path file, String header, String title, byte[] digest) {}
     record OpenRequest(String source) {}
     record Opened(String title, String body, String revision) {}
+
+    record Facets(String source, long modifiedAt, String category, java.util.List<String> tags) {}
+
+    @PostMapping("/api/library/facets")
+    @Access(roles = {ADMIN, AUTHOR})
+    @ResponseStatus(NO_CONTENT)
+    public synchronized void setFacets(@RequestAttribute("currentAccount") AccountService.Account user,
+                                       @RequestBody Facets input) throws IOException {
+        String source = input.source();
+        if (source == null || source.startsWith("/") || !source.toLowerCase(java.util.Locale.ROOT).endsWith(".md")
+                || input.category() == null || input.tags() == null || input.tags().contains(null))
+            throw new ResponseStatusException(BAD_REQUEST);
+        int start = source.lastIndexOf('/') + 1;
+        String name = source.substring(start);
+        validate(name);
+        Path file = resolveFolder(user, source.substring(0, start)).resolve(name);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !file.toRealPath().equals(file)
+                || Files.getLastModifiedTime(file).toMillis() != input.modifiedAt())
+            throw new ResponseStatusException(CONFLICT);
+        String before = Files.readString(file);
+        var post = parser.parse(before, name, LocalDate.now(), source).post();
+        if (post.visibility() != Visibility.PRIVATE) throw new ResponseStatusException(FORBIDDEN);
+        String category = String.join("/", java.util.Arrays.stream(input.category().split("/"))
+                .map(String::strip).filter(part -> !part.isEmpty()).toList());
+        if (category.isEmpty()) category = "未分类";
+        var tags = input.tags().stream().map(String::strip).filter(t -> !t.isEmpty()).distinct().toList();
+        String updated = MarkdownFacets.update(before, json.writeValueAsString(category), json.writeValueAsString(tags));
+        var check = parser.parse(updated, name, LocalDate.now(), source).post();
+        if (check.visibility() != Visibility.PRIVATE || !check.slug().equals(post.slug())
+                || !check.category().equals(category) || !check.tags().equals(tags))
+            throw new ResponseStatusException(UNPROCESSABLE_ENTITY);
+        LibraryRename.replace(file, before, updated);
+        afterFileChange(user);
+    }
 
     @PostMapping(value = "/api/library/export", produces = "application/octet-stream")
     @Access(roles = {ADMIN, AUTHOR})

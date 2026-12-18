@@ -408,6 +408,34 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void changePrivateFacetsWithoutChangingBody(@Autowired MockMvc mvc) throws Exception {
+        long id = accounts.createAuthor(admin(), login, "分类测试", password, true).id();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var root = Files.createDirectories(directory.resolve(".authors/" + id));
+        var file = Files.writeString(root.resolve("one.md"),
+                "\uFEFF---\r\ntitle: Test\r\ncategory: old\r\ntags:\r\n- old\r\ncustom: 42 # keep\r\n---\r\n正文");
+        var input = new java.util.HashMap<String,Object>();
+        input.put("source", "one.md");
+        input.put("category", "作品 / 设定");
+        input.put("tags", java.util.List.of("甲","乙","甲"));
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        String url = "/api/library/facets";
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(input))).andExpect(status().isConflict());
+        input.put("modifiedAt", Files.getLastModifiedTime(file).toMillis());
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(input))).andExpect(status().isNoContent());
+        assertThat(Files.readString(file)).contains("作品/设定","[\"甲\",\"乙\"]","title: Test")
+                .doesNotContain("old").endsWith("custom: 42 # keep\r\n---\r\n正文");
+        Files.writeString(file, "---\nvisibility: public\n---\ntext");
+        input.put("modifiedAt", Files.getLastModifiedTime(file).toMillis());
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(mapper.writeValueAsBytes(input))).andExpect(status().isForbidden());
+    }
+
+    @Test
     void exportReturnsOwnOriginalBytes(@Autowired MockMvc mvc) throws Exception {
         long id = accounts.createAuthor(admin(), login, "导出测试", password, true).id();
         var session = new MockHttpSession();

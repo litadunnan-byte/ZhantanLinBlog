@@ -534,6 +534,52 @@ const renameError = ref('')
 const renaming = ref(false)
 const fileMenu = ref<HTMLElement>()
 const menuPath = ref('')
+const facetDialog = ref<HTMLDialogElement>()
+const facetNote = ref<Note>()
+const facetCategory = ref('')
+const facetTags = ref<string[]>([])
+const tagInput = ref('')
+const facetError = ref('')
+const updatingFacets = ref(false)
+const categoryChoices = computed(() => [...new Set(notes.value.map(n => categoryPath(n.category ?? '')))].sort())
+function editFacets(path: string) {
+  const note = bySource.value.get(path)
+  if (!note || note.visibility !== 'PRIVATE') return
+  facetNote.value = note
+  facetCategory.value = note.category === '未分类' ? '' : note.category
+  facetTags.value = [...new Set(note.tags)]
+  tagInput.value = ''
+  facetError.value = ''
+  facetDialog.value?.showModal()
+}
+function addTag() {
+  const name = tagInput.value.trim()
+  if (name && !facetTags.value.includes(name)) facetTags.value.push(name)
+  tagInput.value = ''
+}
+async function saveFacets() {
+  const note = facetNote.value
+  if (!note || updatingFacets.value || draftFor(note.source)?.dirty) return
+  addTag()
+  updatingFacets.value = true
+  try {
+    const result = await fetch('/api/library/facets', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify({ source: note.source, modifiedAt: note.modifiedAt, category: facetCategory.value, tags: facetTags.value }),
+    })
+    if (result.status !== 204) {
+      facetError.value = result.status === 409 ? '文件已变化，请关闭窗口并刷新后重试。'
+        : result.status === 422 ? '无法安全修改此文件的 YAML 标头，请检查格式。' : '保存失败，请检查文件和登录状态。'
+      return
+    }
+    await load(undefined, draftFor(note.source))
+    facetDialog.value?.close()
+  } catch {
+    facetError.value = '无法确认保存结果，请刷新检查。'
+  } finally {
+    updatingFacets.value = false
+  }
+}
 const importInput = ref<HTMLInputElement>()
 const directoryInput = ref<HTMLInputElement>()
 const importStatus = ref('')
@@ -722,6 +768,35 @@ function context(event: MouseEvent, path: string) {
 }
 const pathNotice = ref('')
 let noticeTimer: number | undefined
+const localExplorer = ref(false)
+const revealing = ref(false)
+async function checkExplorer() {
+  if (!props.admin || !['localhost', '127.0.0.1'].includes(location.hostname)) return
+  try {
+    const response = await fetch('/api/library/explorer', { cache: 'no-store', signal: controller.signal })
+    localExplorer.value = response.ok && await response.json() === true
+  } catch {
+    localExplorer.value = false
+  }
+}
+async function reveal(source: string) {
+  fileMenu.value?.hidePopover()
+  if (!localExplorer.value || revealing.value) return
+  revealing.value = true
+  try {
+    const response = await fetch('/api/library/explorer', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify({ source }), signal: controller.signal,
+    })
+    if (response.status !== 204) throw new Error()
+  } catch {
+    clearTimeout(noticeTimer)
+    pathNotice.value = '无法打开本机目录，请检查文件是否仍在原位置。'
+    noticeTimer = window.setTimeout(() => { pathNotice.value = '' }, 4000)
+  } finally {
+    revealing.value = false
+  }
+}
 const exporting = ref(false)
 const exportDialog = ref<HTMLDialogElement>()
 const exportPaths = ref<string[]>([])
@@ -956,6 +1031,7 @@ function outside(event: Event) {
   if (!profile.value?.contains(event.target as Node)) expanded.value = false
 }
 onMounted(() => {
+  void checkExplorer()
   window.addEventListener('resize', closeNewMenu)
   window.addEventListener('pagehide', save)
   document.addEventListener('pointerdown', outside)
@@ -1019,16 +1095,19 @@ onUnmounted(() => {
     <div ref="fileMenu" popover="auto" class="file-menu">
       <template v-if="menuPath !== '/'">
         <button @click="capture(menuPath, true)">复制 <small>Ctrl+C</small></button>
-        <button @click="copyRelativePaths(menuPath)">复制相对路径</button>
         <button @click="capture(menuPath, false)">剪切 <small>Ctrl+X</small></button>
       </template>
-      <button :disabled="importing" @click="chooseImports(menuPath)">导入文件</button>
-      <button :disabled="importing" @click="chooseImports(menuPath, true)">导入文件夹</button>
-      <button v-if="!menuPath.endsWith('/')" :disabled="exporting" @click="previewExport(menuPath)">导出 Markdown</button>
       <button :disabled="!clipboard" @click="paste(menuPath)">粘贴 <small>Ctrl+V</small></button>
       <template v-if="menuPath !== '/' && (!picked.has(menuPath) || picked.size === 1)">
         <button @click="beginRename($event, menuPath)">重命名 <small>F2</small></button>
       </template>
+      <button v-if="localExplorer" :disabled="revealing" @click="reveal(menuPath)">
+        {{ menuPath.endsWith('/') ? '在资源管理器中打开' : '打开所在目录' }}
+      </button>
+      <button v-if="menuPath !== '/'" @click="copyRelativePaths(menuPath)">复制相对路径</button>
+      <button :disabled="importing" @click="chooseImports(menuPath)">导入文件</button>
+      <button :disabled="importing" @click="chooseImports(menuPath, true)">导入文件夹</button>
+      <button v-if="!menuPath.endsWith('/')" :disabled="exporting" @click="previewExport(menuPath)">导出 Markdown</button>
       <button v-if="menuPath !== '/'" class="danger" @click="askTrash(menuPath)">移入回收站 <small>Delete</small></button>
     </div>
     <dialog ref="exportDialog" class="export-list" aria-labelledby="export-title">
@@ -1072,6 +1151,27 @@ onUnmounted(() => {
         <div>
           <button type="button" autofocus :disabled="renaming" @click="trashDialog?.close()">取消</button>
           <button type="submit" class="danger" :disabled="renaming || !!trashError">{{ renaming ? '正在移动…' : '移入回收站' }}</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog ref="facetDialog" aria-labelledby="facet-title" @cancel="updatingFacets && $event.preventDefault()">
+      <form class="facet-form" @submit.prevent="saveFacets">
+        <strong id="facet-title">分类与标签</strong>
+        <small>{{ facetNote?.source }}</small>
+        <label>分类<input v-model="facetCategory" list="category-options" placeholder="用 / 分层，留空为未分类" /></label>
+        <datalist id="category-options"><option v-for="name in categoryChoices" :key="name" :value="name" /></datalist>
+        <label>标签<input v-model="tagInput" list="tag-options" placeholder="选择或输入标签，回车添加"
+          @keydown.enter.prevent="!$event.isComposing && addTag()" /></label>
+        <datalist id="tag-options"><option v-for="[name] in tagCounts" :key="name" :value="name" /></datalist>
+        <div v-if="facetTags.length" class="chosen-tags">
+          <button v-for="(name, i) in facetTags" :key="name" type="button" :aria-label="'移除标签 ' + name"
+            @click="facetTags.splice(i, 1)">{{ name }}<X /></button>
+        </div>
+        <p v-if="facetNote && draftFor(facetNote.source)?.dirty" role="alert">请先保存笔记正文。</p>
+        <p v-else-if="facetError" role="alert">{{ facetError }}</p>
+        <div>
+          <button type="button" :disabled="updatingFacets" @click="facetDialog?.close()">取消</button>
+          <button class="confirm" :disabled="updatingFacets || draftFor(facetNote?.source ?? '')?.dirty">保存</button>
         </div>
       </form>
     </dialog>
@@ -1195,6 +1295,7 @@ onUnmounted(() => {
           </div>
         </div>
         <DraftEditor v-for="draft in drafts" :key="draft.id" v-show="selected === draft.path"
+          @facets="editFacets(draft.path)"
           :ref="el => el ? editors.set(draft.id, el as InstanceType<typeof DraftEditor>) : editors.delete(draft.id)"
           :active="selected === draft.path" :folder="draft.folder" :initial="draft.initial"
           :position="positions.get(draft.path)" @position="positions.set(draft.path, $event)"
@@ -1262,6 +1363,9 @@ dialog::backdrop { background: #1116; }
 form { display: grid; gap: 12px; overflow-wrap: anywhere; }
 form div { display: flex; justify-content: flex-end; gap: 8px; }
 form .confirm { background: var(--accent-soft); color: var(--accent); }
+.facet-form label { display: grid; gap: 6px; }
+.facet-form .chosen-tags { flex-wrap: wrap; justify-content: flex-start; }
+.chosen-tags button { background: var(--surface); padding: 4px 8px; }
 form p { margin: 0; }
 .library { height: 100dvh; display: flex; flex-direction: column; font-size: 14px; }
 header, button, a, .panes { display: flex; }

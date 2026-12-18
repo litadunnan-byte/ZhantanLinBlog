@@ -2,10 +2,10 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import LiveMarkdown from './LiveMarkdown.vue'
 import NotePreview from './NotePreview.vue'
-import { Lock, Save, Star, BookOpen, PenLine } from 'lucide-vue-next'
+import { Lock, Save, Star, BookOpen, PenLine, Settings } from 'lucide-vue-next'
 
 const props = defineProps<{ folder: string, refreshing: boolean, external?: boolean, active: boolean, initial?: { title: string, source: string, body: string, revision: string }, favorite: boolean, saving: boolean, position?: number }>()
-const emit = defineEmits<{ favorite: [], discard: [], position: [value: number], finish: [source: string], saved: [source: string, title: string, body: string, modifiedAt: number], label: [title: string], changed: [dirty: boolean] }>()
+const emit = defineEmits<{ facets: [], favorite: [], discard: [], position: [value: number], finish: [source: string], saved: [source: string, title: string, body: string, modifiedAt: number], label: [title: string], changed: [dirty: boolean] }>()
 const titleField = ref<HTMLInputElement>()
 const textField = ref<InstanceType<typeof LiveMarkdown>>()
 const reading = ref(false)
@@ -143,6 +143,10 @@ onUnmounted(() => {
       </button>
       <button @click="reading = !reading">
         <PenLine v-if="reading" /><BookOpen v-else />{{ reading ? '编辑' : '阅读' }}
+      </button>
+      <button aria-label="分类与标签" aria-haspopup="dialog" :disabled="!source || pending || dirty || refreshing"
+        :title="!source || dirty ? '请先保存笔记再设置分类与标签' : '分类与标签'" @click="emit('facets')">
+        <Settings />
       </button>
       <button v-if="conflict" class="save-action" :disabled="refreshing || pending" @click="resolveConflict('copy')">另存为副本</button>
       <button v-else class="save-action" :disabled="pending || !dirty" title="保存 (Ctrl+S)" @click="save">
