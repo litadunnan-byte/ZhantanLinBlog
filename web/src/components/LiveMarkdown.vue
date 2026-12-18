@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
-import { Compartment, EditorState, type Range } from '@codemirror/state'
+import { Compartment, EditorState, StateEffect, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { syntaxTree } from '@codemirror/language'
@@ -22,12 +22,15 @@ function jump(index: number) {
 defineExpose({ focus: () => editor?.focus(), line, jump })
 
 class Marker extends WidgetType {
-  constructor(readonly text: string) { super() }
-  eq(other: Marker) { return other.text === this.text }
+  constructor(readonly text: string, readonly source: string) { super() }
+  eq(other: Marker) { return other.text === this.text && other.source === this.source }
   toDOM() {
     const span = document.createElement('span')
-    span.textContent = this.text
+    const icon = document.createElement('span')
+    icon.textContent = this.text
+    span.append(icon)
     span.className = 'md-marker'
+    span.dataset.source = this.source
     return span
   }
   ignoreEvent() { return false }
@@ -39,15 +42,21 @@ const styles: Record<string, string> = {
 function decorate(view: EditorView) {
   const { state, viewport } = view
   const ranges: Range<Decoration>[] = []
-  const selected = (from: number, to: number) => view.hasFocus &&
-    state.selection.ranges.some(r => r.from <= to && r.to >= from)
+  const selected = (from: number, to: number, adjacent = false) => view.hasFocus &&
+    state.selection.ranges.some(r => r.empty
+      ? (adjacent ? r.head > from : r.head >= from) && r.head <= to
+      : r.from < to && r.to > from)
   function mark(from: number, to: number, style: string) {
     if (to > from) ranges.push(Decoration.mark({ class: 'md-' + style }).range(from, to))
   }
   function conceal(from: number, to: number, active: boolean) {
-    if (active) mark(from, to, 'syntax')
-    else if (to > from && state.doc.lineAt(from).number === state.doc.lineAt(to).number)
-      ranges.push(Decoration.replace({}).range(from, to))
+    if (active) return mark(from, to, 'syntax')
+    // 视图插件不能替换换行符，跨行链接的目标按行隐藏。
+    for (let pos = from; pos < to;) {
+      const end = Math.min(state.doc.lineAt(pos).to, to)
+      if (end > pos) ranges.push(Decoration.replace({}).range(pos, end))
+      pos = end + 1
+    }
   }
   syntaxTree(state).iterate({
     from: viewport.from, to: viewport.to,
@@ -63,12 +72,12 @@ function decorate(view: EditorView) {
           : name === 'QuoteMark' ? '┃'
           : node.parent?.parent?.name === 'BulletList' ? '•' : ''
         if (here || !symbol) mark(from, to, 'syntax')
-        else ranges.push(Decoration.replace({ widget: new Marker(symbol) }).range(from, to))
+        else ranges.push(Decoration.replace({ widget: new Marker(symbol, state.sliceDoc(from, to)) }).range(from, to))
       } else if (name === 'Link' && node.getChildren('LinkMark').length === 2 && !node.getChild('LinkLabel')) {
         const wiki = from > 0 && state.sliceDoc(from - 1, from) === '[' && state.sliceDoc(to, to + 1) === ']'
         const start = wiki ? from - 1 : from
         const end = wiki ? to + 1 : to
-        const active = selected(start, end)
+        const active = selected(start, end, node.prevSibling?.to === start && !!styles[node.prevSibling.name])
         const text = state.sliceDoc(from + 1, to - 1)
         const alias = wiki && !active && !text.endsWith('|') ? text.lastIndexOf('|') + 1 : 0
         conceal(start, from + 1 + alias, active)
@@ -79,7 +88,8 @@ function decorate(view: EditorView) {
         }).range(from + 1 + alias, to - 1))
       } else if (styles[name]) {
         mark(from, to, styles[name])
-        const active = selected(from, to)
+        // 相邻格式共用边界时，光标只展开前一段；非空选区按实际覆盖范围展开。
+        const active = selected(from, to, node.prevSibling?.to === from && !!styles[node.prevSibling.name])
         if (name === 'Link') {
           const marks = node.getChildren('LinkMark')
           if (marks.length >= 2) {
@@ -87,9 +97,9 @@ function decorate(view: EditorView) {
             conceal(marks[1].from, to, active)
           }
         } else {
-          for (let part = node.firstChild; part; part = part.nextSibling) {
-            if (part.name.endsWith('Mark')) conceal(part.from, part.to, active)
-          }
+          const delimiter = name === 'InlineCode' ? 'CodeMark'
+            : name === 'Strikethrough' ? 'StrikethroughMark' : 'EmphasisMark'
+          for (const part of node.getChildren(delimiter)) conceal(part.from, part.to, active)
         }
       } else if (name === 'FencedCode') {
         const active = selected(from, to)
@@ -101,14 +111,39 @@ function decorate(view: EditorView) {
   })
   return Decoration.set(ranges, true)
 }
+const refreshPreview = StateEffect.define<null>()
 const live = ViewPlugin.fromClass(class {
   decorations: ReturnType<typeof decorate>
+  composing = false
+  frame = 0
   constructor(view: EditorView) { this.decorations = decorate(view) }
   update(update: ViewUpdate) {
+    // 输入法持有候选文本时只移动已有标记，避免替换正在组词的 DOM。
+    if (this.composing && update.view.hasFocus) {
+      this.decorations = this.decorations.map(update.changes)
+      return
+    }
+    if (update.focusChanged && !update.view.hasFocus) this.composing = false
     if (update.docChanged || update.selectionSet || update.focusChanged || update.viewportChanged ||
+        update.transactions.some(tr => tr.effects.some(effect => effect.is(refreshPreview))) ||
         syntaxTree(update.startState) !== syntaxTree(update.state)) this.decorations = decorate(update.view)
   }
-}, { decorations: plugin => plugin.decorations })
+  destroy() { cancelAnimationFrame(this.frame) }
+}, {
+  decorations: plugin => plugin.decorations,
+  eventObservers: {
+    compositionstart() {
+      cancelAnimationFrame(this.frame)
+      this.composing = true
+    },
+    compositionend(_, view) {
+      this.frame = requestAnimationFrame(() => {
+        this.composing = false
+        view.dispatch({ effects: refreshPreview.of(null) })
+      })
+    },
+  },
+})
 
 onMounted(() => {
   editor = new EditorView({
@@ -171,5 +206,7 @@ onBeforeUnmount(() => editor?.destroy())
 .live :deep([data-note-target]) { cursor: pointer; }
 .live :deep(.md-code) { font: .92em var(--mono); background: var(--surface); }
 .live :deep(.md-syntax) { color: var(--muted); font-weight: 400; }
-.live :deep(.md-marker) { color: var(--accent); }
+.live :deep(.md-marker) { color: var(--accent); display: inline-block; position: relative; font-weight: 400; }
+.live :deep(.md-marker::before) { content: attr(data-source); visibility: hidden; white-space: pre; }
+.live :deep(.md-marker > span) { position: absolute; inset: 0; text-align: center; }
 </style>
