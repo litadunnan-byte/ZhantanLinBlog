@@ -436,6 +436,31 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void facetBatchChecksEveryFileBeforeWriting(@Autowired MockMvc mvc) throws Exception {
+        long id = accounts.createAuthor(admin(), login, "批量分类测试", password, true).id();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        var root = Files.createDirectories(directory.resolve(".authors/" + id));
+        var one = Files.writeString(root.resolve("a.md"), "alpha");
+        var two = Files.writeString(root.resolve("b.md"), "---\ntags: [old, new]\n---\nbeta");
+        String url = "/api/library/facets/batch";
+        String json = """
+                [{"source":"a.md","modifiedAt":%d,"category":"作品/小说","tags":["new","new"]},
+                 {"source":"b.md","modifiedAt":%d,"category":"","tags":[]}]
+                """;
+        long first = Files.getLastModifiedTime(one).toMillis();
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(json.formatted(first, 0))).andExpect(status().isConflict());
+        assertThat(Files.readString(one)).isEqualTo("alpha");
+        mvc.perform(post(url).session(session).header("X-Blog-Request","1").contentType("application/json")
+                .content(json.formatted(first, Files.getLastModifiedTime(two).toMillis())))
+                .andExpect(status().isNoContent());
+        assertThat(Files.readString(one)).contains("作品/小说", "tags: [\"new\"]").endsWith("alpha");
+        assertThat(Files.readString(two)).contains("未分类", "tags: []").endsWith("beta");
+    }
+
+    @Test
     void exportReturnsOwnOriginalBytes(@Autowired MockMvc mvc) throws Exception {
         long id = accounts.createAuthor(admin(), login, "导出测试", password, true).id();
         var session = new MockHttpSession();

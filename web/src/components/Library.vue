@@ -5,6 +5,7 @@ import { buildTree as categoryTree, categoryPath, includesCategory, type Branch 
 import NotePreview from './NotePreview.vue'
 import LibraryTrash from './LibraryTrash.vue'
 import DraftEditor from './DraftEditor.vue'
+import FacetManager from './FacetManager.vue'
 import { owner } from '../lib/profile'
 
 const props = defineProps<{ accountId: number, admin: boolean, review: boolean, name: string, pending: boolean, error: string }>()
@@ -535,6 +536,20 @@ const renaming = ref(false)
 const fileMenu = ref<HTMLElement>()
 const menuPath = ref('')
 const facetDialog = ref<HTMLDialogElement>()
+const manager = ref<InstanceType<typeof FacetManager>>()
+async function facetsSaved(kind: 'category' | 'tag', from: string, to: string) {
+  if (kind === 'tag') {
+    if (tag.value === from) tag.value = to
+  } else {
+    const remap = (path: string) => {
+      if (!includesCategory(path, from)) return path
+      return to ? to + path.slice(from.length) : ''
+    }
+    category.value = !to && includesCategory(category.value, from) ? '未分类' : remap(category.value)
+    expandedCategories.value = new Set([...expandedCategories.value].map(remap).filter(Boolean))
+  }
+  await load()
+}
 const facetNote = ref<Note>()
 const facetCategory = ref('')
 const facetTags = ref<string[]>([])
@@ -650,6 +665,11 @@ async function importFiles(event: Event) {
 }
 const clipboard = ref<{ paths: string[], copy: boolean }>()
 const picked = ref(new Set<string>())
+const hasSelectedNotes = computed(() => [...picked.value].some(path => bySource.value.get(path)?.visibility === 'PRIVATE'))
+async function batchFacetsSaved() {
+  clearSelection()
+  await load()
+}
 const inList = ref(false)
 let anchor = ''
 const visiblePaths = computed(() => inList.value
@@ -1067,6 +1087,7 @@ onUnmounted(() => {
       <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
       <div v-if="picked.size" class="clip selection">
         <span>已选 {{ picked.size }} 项</span>
+        <button v-if="hasSelectedNotes" class="batch-facets" :disabled="busy" @click="manager?.openBatch(picked)">分类与标签</button>
         <button aria-label="取消选择" @click="clearSelection"><X /></button>
       </div>
       <div ref="profile" class="profile" @keydown.esc="expanded = false; trigger?.focus()">
@@ -1154,6 +1175,8 @@ onUnmounted(() => {
         </div>
       </form>
     </dialog>
+    <FacetManager ref="manager" :notes="notes" :dirty="drafts.filter(d => d.dirty).map(d => d.path)"
+      @saved="facetsSaved" @batch-saved="batchFacetsSaved" />
     <dialog ref="facetDialog" aria-labelledby="facet-title" @cancel="updatingFacets && $event.preventDefault()">
       <form class="facet-form" @submit.prevent="saveFacets">
         <strong id="facet-title">分类与标签</strong>
@@ -1199,23 +1222,24 @@ onUnmounted(() => {
         </button>
         <button class="open-bin" :disabled="busy" @click="bin?.open()"><Trash2 />回收站</button>
         <details class="facets">
-          <summary>分类</summary>
+          <summary title="右键分类名称进行管理">分类</summary>
           <div v-for="{ node, depth } in categoryRows" :key="node.path" class="entry"
             :style="{ paddingLeft: Math.min(depth, 6) * 12 + 'px' }">
             <button v-if="node.children.size" class="toggle" :aria-expanded="expandedCategories.has(node.path)"
               :aria-label="'展开或收起' + node.name" @click="toggleCategory(node.path)"><ChevronRight /></button>
             <i v-else />
-            <button :title="node.path" :aria-pressed="!highlightFile && category === node.path" @click="selectFacet('category', node.path)">
+            <button :title="node.path" :aria-pressed="!highlightFile && category === node.path" @click="selectFacet('category', node.path)"
+              @contextmenu="manager?.open($event, 'category', node.path)">
               <span>{{ node.name }}</span><small>{{ node.count }}</small>
             </button>
           </div>
           <p v-if="!categoryRows.length">暂无分类</p>
         </details>
         <details class="facets">
-          <summary>标签</summary>
+          <summary title="右键标签名称进行管理">标签</summary>
           <div class="tags">
             <button v-for="[name, count] in tagCounts" :key="name" :aria-pressed="!highlightFile && tag === name"
-              @click="selectFacet('tag', name)">{{ name }} <small>{{ count }}</small></button>
+              @contextmenu="manager?.open($event, 'tag', name)" @click="selectFacet('tag', name)">{{ name }} <small>{{ count }}</small></button>
           </div>
           <p v-if="!tagCounts.length">暂无标签</p>
         </details>
@@ -1402,7 +1426,9 @@ summary { padding: 8px 9px; cursor: pointer; font-weight: 500; }
 .tags button { width: auto; max-width: 100%; border: 1px solid var(--line); padding: 5px 7px; font-size: 13px; }
 section .facet-clear { display: flex; justify-content: space-between; padding: 7px 10px; background: var(--accent-soft); color: var(--accent); }
 .clip { display: flex; align-items: center; font-size: 12px; color: var(--muted); }
-.selection { white-space: nowrap; }
+.selection { white-space: nowrap; gap: 6px; }
+.selection .batch-facets { color: var(--accent); background: var(--accent-soft); }
+@media (pointer: coarse), (hover: none) { .selection .batch-facets { display: none; } }
 .panes button.picked { box-shadow: inset 3px 0 var(--accent); background: var(--accent-soft); color: var(--accent); }
 .entry, section > button { user-select: none; }
 .clip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

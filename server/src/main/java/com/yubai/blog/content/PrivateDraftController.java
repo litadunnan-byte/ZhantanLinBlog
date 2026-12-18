@@ -357,6 +357,48 @@ class PrivateDraftController {
     @ResponseStatus(NO_CONTENT)
     public synchronized void setFacets(@RequestAttribute("currentAccount") AccountService.Account user,
                                        @RequestBody Facets input) throws IOException {
+        setFacetBatch(user, java.util.List.of(input));
+    }
+
+    private record FacetChange(Path file, String before, String updated) {}
+
+    @PostMapping("/api/library/facets/batch")
+    @Access(roles = {ADMIN, AUTHOR})
+    @ResponseStatus(NO_CONTENT)
+    public synchronized void setFacetBatch(@RequestAttribute("currentAccount") AccountService.Account user,
+                                           @RequestBody java.util.List<Facets> inputs) throws IOException {
+        if (inputs.isEmpty()) throw new ResponseStatusException(BAD_REQUEST);
+        var changes = new java.util.ArrayList<FacetChange>();
+        var paths = new java.util.HashSet<Path>();
+        for (var input : inputs) {
+            if (input == null) throw new ResponseStatusException(BAD_REQUEST);
+            var change = prepareFacets(user, input);
+            if (!paths.add(change.file())) throw new ResponseStatusException(BAD_REQUEST);
+            changes.add(change);
+        }
+        int written = 0;
+        try {
+            for (var change : changes) {
+                LibraryRename.replace(change.file(), change.before(), change.updated());
+                written++;
+            }
+        } catch (IOException | RuntimeException ex) {
+            // 仅回退仍是本次写入版本的文件，保留并发的外部编辑。
+            for (int i = written - 1; i >= 0; i--) {
+                var change = changes.get(i);
+                try {
+                    LibraryRename.replace(change.file(), change.updated(), change.before());
+                } catch (IOException | RuntimeException rollback) {
+                    ex.addSuppressed(rollback);
+                }
+            }
+            throw ex;
+        } finally {
+            if (written > 0) afterFileChange(user);
+        }
+    }
+
+    private FacetChange prepareFacets(AccountService.Account user, Facets input) throws IOException {
         String source = input.source();
         if (source == null || source.startsWith("/") || !source.toLowerCase(java.util.Locale.ROOT).endsWith(".md")
                 || input.category() == null || input.tags() == null || input.tags().contains(null))
@@ -380,8 +422,7 @@ class PrivateDraftController {
         if (check.visibility() != Visibility.PRIVATE || !check.slug().equals(post.slug())
                 || !check.category().equals(category) || !check.tags().equals(tags))
             throw new ResponseStatusException(UNPROCESSABLE_ENTITY);
-        LibraryRename.replace(file, before, updated);
-        afterFileChange(user);
+        return new FacetChange(file, before, updated);
     }
 
     @PostMapping(value = "/api/library/export", produces = "application/octet-stream")
