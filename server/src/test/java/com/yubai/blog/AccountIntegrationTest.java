@@ -627,6 +627,33 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void privateRecoveryAndCreateRetry(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        String url = "/api/library/recovery-key?accountId=";
+        mvc.perform(post(url + id).header("X-Blog-Request","1")).andExpect(status().isUnauthorized());
+        mvc.perform(post(url + (id + 1)).session(session).header("X-Blog-Request","1"))
+                .andExpect(status().isForbidden());
+        byte[] key = mvc.perform(post(url + id).session(session).header("X-Blog-Request","1"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        assertThat(key).hasSize(32);
+        mvc.perform(post(url + id).session(session).header("X-Blog-Request","1"))
+                .andExpect(content().bytes(key));
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        UUID creation = UUID.randomUUID();
+        for (String body : java.util.List.of("first", "recovered")) {
+            mvc.perform(post("/api/library/drafts").session(session).header("X-Blog-Request","1")
+                    .contentType("application/json").content(mapper.writeValueAsString(java.util.Map.of(
+                            "accountId", id, "creationId", creation, "title", "Retry", "body", body))))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.source").value("Retry.md"));
+        }
+        assertThat(java.nio.file.Files.readString(directory.resolve("Retry.md"))).endsWith("recovered");
+        assertThat(directory.resolve("Retry 2.md")).doesNotExist();
+    }
+
+    @Test
     void privateDraftSaves(@Autowired MockMvc mvc) throws Exception {
         long id = admin();
         var session = new MockHttpSession();

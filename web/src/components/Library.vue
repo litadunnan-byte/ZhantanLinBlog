@@ -10,6 +10,7 @@ import { buildTree as categoryTree, categoryPath, includesCategory, type Branch 
 import NotePreview from './NotePreview.vue'
 import LibraryTrash from './LibraryTrash.vue'
 import DraftEditor from './DraftEditor.vue'
+import { createDraftCache, type LocalDraft } from '../lib/draftCache'
 import FacetManager from './FacetManager.vue'
 import { owner } from '../lib/profile'
 
@@ -457,9 +458,8 @@ async function load(latest?: string, discard?: DraftTab) {
     const updated = new Map(incoming.map(n => [n.source, n]))
     drafts.value = drafts.value.filter(draft => {
       if (draft === discard) {
-        if (updated.has(draft.path)) return false
-        draft.external = true
-        return true
+        editors.get(draft.id)?.clearBackup()
+        return false
       }
       const previous = bySource.value.get(draft.path)
       if (!previous) return true
@@ -488,6 +488,7 @@ async function load(latest?: string, discard?: DraftTab) {
         list.value = false
       }
       initialized = true
+      if (!matchMedia('(pointer: coarse), (hover: none)').matches) void findDrafts()
     } else {
       tabs.value = tabs.value.filter(path => draftFor(path) || bySource.value.has(path))
       if (!active.value && !draftFor(selected.value)) selected.value = tabs.value[0] ?? ''
@@ -506,7 +507,7 @@ async function load(latest?: string, discard?: DraftTab) {
   }
 }
 type Existing = { title: string, body: string, revision: string, source: string }
-type DraftTab = { external?: boolean, initial?: Existing, id: number, path: string, folder: string, title: string, dirty: boolean }
+type DraftTab = { recovered?: LocalDraft, external?: boolean, initial?: Existing, id: number, path: string, folder: string, title: string, dirty: boolean }
 const drafts = ref<DraftTab[]>([])
 const editors = shallowReactive(new Map<number, InstanceType<typeof DraftEditor>>())
 const currentEditor = computed(() => editors.get(draftFor(selected.value)?.id ?? -1))
@@ -528,6 +529,67 @@ function draftFor(path: string) {
 }
 const editError = ref('')
 const opening = ref('')
+const cacheWarning = ref(false)
+const cache = createDraftCache(props.accountId, () => { cacheWarning.value = true })
+const recoveries = ref<LocalDraft[]>([])
+const recovery = computed(() => recoveries.value[0])
+const recovering = ref(false)
+const recoveryError = ref('')
+const restoreOriginal = computed(() => recovery.value && bySource.value.get(recovery.value.source)?.visibility === 'PRIVATE'
+  && !draftFor(recovery.value.source)?.dirty)
+async function findDrafts() {
+  try {
+    const pending = await cache.pending()
+    for (const draft of pending) {
+      const note = bySource.value.get(draft.source)
+      if (note && note.body === draft.body && note.title === (draft.title.trim() || '未命名')) {
+        void cache.update(draft.id)
+      } else recoveries.value.push(draft)
+    }
+  } catch { cacheWarning.value = true }
+}
+function dismissRecovery() {
+  if (!window.confirm('确定丢弃这份本机临时草稿？已保存的文件不受影响。')) return
+  void cache.update(recovery.value.id)
+  recoveries.value.shift()
+  recoveryError.value = ''
+}
+async function recover() {
+  if (recovering.value) return
+  const draft = recovery.value
+  recovering.value = true
+  recoveryError.value = ''
+  try {
+    const note = bySource.value.get(draft.source)
+    let initial: Existing | undefined
+    if (note && restoreOriginal.value) {
+      const response = await fetch('/api/library/edit', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+        body: JSON.stringify({ source: note.source }), signal: controller.signal,
+      })
+      if (!response.ok) throw new Error()
+      initial = { ...await response.json(), source: note.source }
+      if (draftFor(note.source)?.dirty) throw new Error()
+      drafts.value = drafts.value.filter(item => item.path !== note.source)
+    }
+    const id = ++nextDraft
+    const path = initial?.source ?? 'draft:' + id
+    const folder = branches.value.has(draft.folder) ? draft.folder : '/'
+    const external = !!initial && (draft.modifiedAt !== note?.modifiedAt ||
+      initial.body !== note?.body || initial.title !== note?.title)
+    drafts.value.push({ id, path, folder, initial, external, recovered: draft,
+      title: draft.title.trim() || '未命名', dirty: true })
+    if (!tabs.value.includes(path)) tabs.value.push(path)
+    selected.value = path
+    fileFocus.value = true
+    recoveries.value.shift()
+    save()
+  } catch {
+    recoveryError.value = '无法读取原文件，请刷新后重试。'
+  } finally {
+    recovering.value = false
+  }
+}
 watch([selected, active], async ([path, note], _, cleanup) => {
   editError.value = opening.value = ''
   if (!note || note.visibility !== 'PRIVATE' || draftFor(path) || matchMedia('(pointer: coarse), (hover: none)').matches) return
@@ -597,7 +659,10 @@ async function closeTab(path: string) {
 }
 const discarding = ref<number>()
 async function discardDraft(draft: DraftTab) {
-  if (draft.path.startsWith('draft:')) return removeDraft(draft)
+  if (draft.path.startsWith('draft:')) {
+    editors.get(draft.id)?.clearBackup()
+    return removeDraft(draft)
+  }
   if (busy.value || discarding.value !== undefined) return
   discarding.value = draft.id
   try {
@@ -1430,6 +1495,20 @@ onUnmounted(() => {
         <p v-if="!busy && !results.length">{{ failed ? '读取失败' : query ? '没有匹配的文章' : scope === 'favorites' ? '点击正文上方的星标即可收藏' : scope === 'recent' ? '暂无打开记录' : '暂无文章' }}</p>
       </section>
       <div class="reading" @click="followReference">
+        <div v-if="cacheWarning" class="recovery" role="alert">
+          本机草稿备份或恢复失败，请确认笔记已保存后刷新重试。
+          <button @click="cacheWarning = false">知道了</button>
+        </div>
+        <div v-if="recovery" class="recovery" role="status">
+          <span>发现 {{ recoveries.length }} 份未保存草稿 · {{ recovery.title || '未命名' }}
+            <small>{{ recovery.source || recovery.folder }} · {{ editTime.format(recovery.time) }}</small>
+            {{ recoveryError }}
+          </span>
+          <button :disabled="recovering || busy" @click="recover">{{
+            !recovery.source ? '恢复新笔记' : restoreOriginal ? '恢复草稿' : '恢复为私人副本'
+          }}</button>
+          <button :disabled="recovering" @click="dismissRecovery">丢弃</button>
+        </div>
         <div v-if="tabs.length && (!failed || drafts.length)" ref="strip" class="tabs" aria-label="已打开的文章">
           <div v-for="path in tabs" :key="path" :aria-current="selected === path">
             <button :title="path" @click="selectTab(path)">{{ draftFor(path)?.dirty ? '• ' : '' }}{{ (draftFor(path)?.title ?? bySource.get(path)?.title) }}</button>
@@ -1437,6 +1516,7 @@ onUnmounted(() => {
           </div>
         </div>
         <DraftEditor v-for="draft in drafts" :key="draft.id" v-show="selected === draft.path"
+          :cache="cache" :recovered="draft.recovered" :modified-at="bySource.get(draft.path)?.modifiedAt"
           @facets="editFacets(draft.path)"
           :ref="el => el ? editors.set(draft.id, el as InstanceType<typeof DraftEditor>) : editors.delete(draft.id)"
           :active="selected === draft.path" :folder="draft.folder" :initial="draft.initial"
@@ -1611,6 +1691,10 @@ section button { display: grid; gap: 4px; padding: 12px; }
 b { font-weight: 500; }
 [aria-pressed=true], [aria-current=true] { background: var(--accent-soft); color: var(--accent); }
 .reading { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.recovery { display: flex; gap: 6px; align-items: center; background: var(--accent-soft); padding: 6px 12px; font-size: 13px; }
+.recovery span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.recovery small { display: block; }
+.recovery button { flex: none; color: var(--accent); }
 .backlinks { overflow: auto; padding: 10px; }
 .backlinks button { width: 100%; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .backlinks small { font-size: 12px; }

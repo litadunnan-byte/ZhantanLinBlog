@@ -2,17 +2,18 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import LiveMarkdown from './LiveMarkdown.vue'
 import NotePreview from './NotePreview.vue'
+import type { DraftCache, LocalDraft } from '../lib/draftCache'
 import { Lock, Save, Star, BookOpen, PenLine, Settings } from 'lucide-vue-next'
 
-const props = defineProps<{ folder: string, refreshing: boolean, external?: boolean, active: boolean, initial?: { title: string, source: string, body: string, revision: string }, favorite: boolean, saving: boolean, position?: number }>()
+const props = defineProps<{ cache: DraftCache, recovered?: LocalDraft, modifiedAt?: number, folder: string, refreshing: boolean, external?: boolean, active: boolean, initial?: { title: string, source: string, body: string, revision: string }, favorite: boolean, saving: boolean, position?: number }>()
 const emit = defineEmits<{ facets: [], favorite: [], discard: [], position: [value: number], finish: [source: string], saved: [source: string, title: string, body: string, modifiedAt: number], label: [title: string], changed: [dirty: boolean] }>()
 const titleField = ref<HTMLInputElement>()
 const textField = ref<InstanceType<typeof LiveMarkdown>>()
 const reading = ref(false)
-const title = ref(props.initial?.title ?? '')
-const body = ref(props.initial?.body ?? '')
+const title = ref(props.recovered?.title ?? props.initial?.title ?? '')
+const body = ref(props.recovered?.body ?? props.initial?.body ?? '')
 const source = ref(props.initial?.source ?? '')
-const dirty = ref(false)
+const dirty = ref(!!props.recovered)
 const pending = ref(false)
 const leaving = ref(false)
 const conflict = ref(false)
@@ -21,25 +22,72 @@ const error = ref('')
 let revision = props.initial?.revision
 let timer: number | undefined
 let writing: Promise<void> | undefined
+const cacheId = props.recovered?.id ?? crypto.randomUUID?.() ?? String(Math.random())
+let creationId = props.recovered?.creationId ?? crypto.randomUUID?.()
+let baseTime = props.recovered?.modifiedAt ?? props.modifiedAt
+let backupTimer: number | undefined
+let retry = 0
+let disposed = false
+
+function backup() {
+  clearTimeout(backupTimer)
+  backupTimer = undefined
+  if (!dirty.value) return
+  void props.cache.update(cacheId, {
+    id: cacheId, source: source.value, folder: props.folder, title: title.value, body: body.value,
+    modifiedAt: baseTime, creationId, time: Date.now(),
+  })
+}
+function clearBackup() {
+  clearTimeout(backupTimer)
+  backupTimer = undefined
+  void props.cache.update(cacheId)
+}
+function schedule(delay = 2000) {
+  clearTimeout(timer)
+  if (!disposed && !conflict.value && dirty.value) timer = window.setTimeout(save, delay)
+}
+function transientFailure() {
+  if (conflict.value || (!revision && !creationId)) {
+    error.value = '保存结果未确认，请检查文件后重试。'
+    return
+  }
+  error.value = '保存暂时失败，正在等待重试。'
+  schedule(Math.min(30000, 3000 * 2 ** retry++))
+}
+function resume() {
+  if (retry && !pending.value) schedule(0)
+}
+function visibility() {
+  if (document.hidden) backup()
+  else resume()
+}
 
 watch(title, value => emit('label', value.trim() || '未命名'))
 watch(dirty, value => emit('changed', value))
 const preview = ref<HTMLElement>()
-defineExpose({ finish, title, body, reading, preview, textField })
+defineExpose({ finish, title, body, reading, preview, textField, clearBackup })
 watch(() => props.external, changed => {
   if (changed && dirty.value) {
     clearTimeout(timer)
     conflict.value = true
+    error.value = conflictMessage
   }
 }, { immediate: true })
 watch([title, body], () => {
+  const first = !dirty.value
   dirty.value = true
-  clearTimeout(timer)
-  if (!error.value && !conflict.value) timer = window.setTimeout(save, 2000)
+  if (first) backup()
+  else backupTimer ??= window.setTimeout(backup, 120)
+  if (!conflict.value) {
+    if (!retry) error.value = ''
+    schedule()
+  }
 }, { flush: 'sync' })
 
 async function write(mode: 'save' | 'overwrite' | 'copy' = 'save') {
-  const snapshot = { title: title.value, body: body.value, revision, folder: props.folder }
+  const snapshot = { title: title.value, body: body.value, revision, folder: props.folder,
+    accountId: props.cache.owner, creationId: mode === 'copy' || !revision ? creationId : undefined }
   pending.value = true
   error.value = ''
   try {
@@ -60,24 +108,36 @@ async function write(mode: 'save' | 'overwrite' | 'copy' = 'save') {
     }
     const response = await fetch('/api/library/drafts', {
       method: 'POST',
+      signal: AbortSignal.timeout(20000),
       headers: { 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
       body: JSON.stringify(snapshot),
     })
     if (!response.ok) {
+      if (response.status >= 500 || response.status === 408 || response.status === 429) {
+        transientFailure()
+        return
+      }
+      retry = 0
       if (response.status === 409 && source.value) conflict.value = true
       error.value = response.status === 409 ? conflictMessage
         : response.status === 401 ? '登录已过期，请先复制当前内容。' : '保存失败，请检查标题和目录后重试。'
       return
     }
     const data = await response.json()
+    retry = 0
+    baseTime = data.modifiedAt
+    creationId = crypto.randomUUID?.()
     conflict.value = false
     source.value = data.source
     revision = data.revision
     emit('saved', data.source, snapshot.title.trim() || '未命名', snapshot.body, data.modifiedAt)
     dirty.value = title.value !== snapshot.title || body.value !== snapshot.body
-    if (dirty.value && mode !== 'save') timer = window.setTimeout(save, 2000)
+    if (dirty.value) {
+      backup()
+      schedule()
+    } else clearBackup()
   } catch {
-    error.value = '暂时无法确认保存结果，请保留当前内容。'
+    transientFailure()
   } finally {
     pending.value = false
     writing = undefined
@@ -86,9 +146,12 @@ async function write(mode: 'save' | 'overwrite' | 'copy' = 'save') {
 async function save() {
   clearTimeout(timer)
   if (writing) await writing
-  if (conflict.value || !dirty.value) return
+  if (disposed || conflict.value || !dirty.value) return
   if (!revision && !title.value.trim() && !body.value.trim()) {
+    retry = 0
+    error.value = ''
     dirty.value = false
+    clearBackup()
     return
   }
   writing ??= write()
@@ -118,16 +181,29 @@ function shortcut(event: KeyboardEvent) {
 }
 function warn(event: BeforeUnloadEvent) {
   if (dirty.value || pending.value) {
+    backup()
     event.preventDefault()
     event.returnValue = true
   }
 }
 onMounted(() => {
-  if (!props.initial) titleField.value?.focus()
+  if (props.recovered) {
+    backup()
+    schedule()
+  } else if (!props.initial) titleField.value?.focus()
+  window.addEventListener('online', resume)
+  window.addEventListener('pagehide', backup)
+  document.addEventListener('visibilitychange', visibility)
   window.addEventListener('keydown', shortcut)
   window.addEventListener('beforeunload', warn)
 })
 onUnmounted(() => {
+  disposed = true
+  if (backupTimer !== undefined) backup()
+  props.cache.release(cacheId)
+  window.removeEventListener('online', resume)
+  window.removeEventListener('pagehide', backup)
+  document.removeEventListener('visibilitychange', visibility)
   clearTimeout(timer)
   window.removeEventListener('keydown', shortcut)
   window.removeEventListener('beforeunload', warn)

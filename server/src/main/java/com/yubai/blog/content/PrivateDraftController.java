@@ -344,7 +344,7 @@ class PrivateDraftController {
         return source;
     }
 
-    record Draft(String title, String folder, String body, String revision) {}
+    record Draft(String title, String folder, String body, String revision, Long accountId, UUID creationId) {}
     record Saved(String source, String revision, long modifiedAt) {}
     private record Edit(long user, Path file, String header, String title, byte[] digest) {}
     record OpenRequest(String source) {}
@@ -506,6 +506,8 @@ class PrivateDraftController {
     @Access(roles = {ADMIN, AUTHOR})
     public synchronized Saved write(@RequestAttribute("currentAccount") AccountService.Account user,
                                     @RequestBody Draft draft, HttpSession session) {
+        if (draft.accountId() != null && draft.accountId() != user.id())
+            throw new ResponseStatusException(FORBIDDEN);
         String title = draft.title() == null ? "" : draft.title().strip();
         if (title.isBlank()) title = "未命名";
         if (title.length() > 255 || title.matches("(?s).*\\p{Cc}.*")) throw new ResponseStatusException(BAD_REQUEST);
@@ -520,6 +522,10 @@ class PrivateDraftController {
         try {
             Path parent = resolveFolder(user, folder);
             String revision = draft.revision();
+            // 首次创建的响应若丢失，同一会话内重试仍需校验原文件版本，不能再建一份。
+            String creation = revision == null && draft.creationId() != null
+                    ? "created-" + user.id() + "-" + draft.creationId() : null;
+            if (creation != null) revision = (String) session.getAttribute(creation);
             Edit previous = null;
             if (revision != null) {
                 if (revision.length() != 36 || !(session.getAttribute("edit-" + revision) instanceof Edit edit)
@@ -558,6 +564,7 @@ class PrivateDraftController {
             }
             String next = UUID.randomUUID().toString();
             session.setAttribute("edit-" + next, new Edit(user.id(), file, header, title, digest(bytes)));
+            if (creation != null) session.setAttribute(creation, next);
             String saved = folder + file.getFileName();
             indexedVersions.remove(user.id());
             try {

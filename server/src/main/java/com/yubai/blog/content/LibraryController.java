@@ -53,6 +53,23 @@ class LibraryController {
     }
 
     record Activity(List<String> recent, List<String> favorites) {}
+
+    @PostMapping("/recovery-key")
+    @Access(roles = {ADMIN, AUTHOR})
+    @Transactional
+    public org.springframework.http.ResponseEntity<byte[]> recoveryKey(
+            @RequestAttribute("currentAccount") AccountService.Account user,
+            @RequestParam long accountId) {
+        if (accountId != user.id()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        byte[] key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        db.update("INSERT INTO draft_recovery_keys(owner_id, key_bytes) VALUES (?, ?) " +
+                "ON DUPLICATE KEY UPDATE owner_id = owner_id", user.id(), key);
+        byte[] stored = db.queryForObject("SELECT key_bytes FROM draft_recovery_keys WHERE owner_id = ?",
+                byte[].class, user.id());
+        return org.springframework.http.ResponseEntity.ok()
+                .cacheControl(org.springframework.http.CacheControl.noStore()).body(stored);
+    }
     record Change(String source, Boolean favorite) {}
 
     @GetMapping("/activity")
