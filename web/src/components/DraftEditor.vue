@@ -25,7 +25,7 @@ let writing: Promise<void> | undefined
 watch(title, value => emit('label', value.trim() || '未命名'))
 watch(dirty, value => emit('changed', value))
 const preview = ref<HTMLElement>()
-defineExpose({ finish, body, reading, preview, textField })
+defineExpose({ finish, title, body, reading, preview, textField })
 watch(() => props.external, changed => {
   if (changed && dirty.value) {
     clearTimeout(timer)

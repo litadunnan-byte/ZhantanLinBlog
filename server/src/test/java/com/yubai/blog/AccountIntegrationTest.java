@@ -614,6 +614,9 @@ class AccountIntegrationTest {
         mvc.perform(post(endpoint).session(session).header("X-Blog-Request","1").contentType("application/json")
                 .content(input)).andExpect(status().isForbidden());
         java.nio.file.Files.writeString(file, "---\ntitle: Original\ncustom: [x, y] # keep\nvisibility: private\n---\nbody");
+        mvc.perform(post("/api/library/properties").session(session).header("X-Blog-Request","1")
+                .contentType("application/json").content(input)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.yaml").value("---\ntitle: Original\ncustom: [x, y] # keep\nvisibility: private\n---\n"));
         var result = mvc.perform(post(endpoint).session(session).header("X-Blog-Request","1").contentType("application/json")
                 .content(input)).andExpect(status().isOk()).andExpect(jsonPath("$.body").value("body")).andReturn();
         String revision = mapper.readTree(result.getResponse().getContentAsByteArray()).get("revision").asText();

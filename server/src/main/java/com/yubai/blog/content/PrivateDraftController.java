@@ -445,10 +445,7 @@ class PrivateDraftController {
                 .cacheControl(org.springframework.http.CacheControl.noStore()).body(Files.readAllBytes(file));
     }
 
-    @PostMapping("/api/library/edit")
-    @Access(roles = {ADMIN, AUTHOR})
-    public Opened open(@RequestAttribute("currentAccount") AccountService.Account user,
-                       @RequestBody OpenRequest input, HttpSession session) throws IOException {
+    private Path noteFile(AccountService.Account user, OpenRequest input) throws IOException {
         String source = input.source();
         if (source == null || source.startsWith("/") || !source.toLowerCase(java.util.Locale.ROOT).endsWith(".md"))
             throw new ResponseStatusException(BAD_REQUEST);
@@ -457,11 +454,34 @@ class PrivateDraftController {
         validate(filename);
         Path file = resolveFolder(user, source.substring(0, start)).resolve(filename);
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new ResponseStatusException(NOT_FOUND);
+        if (!file.toRealPath().equals(file)) throw new ResponseStatusException(NOT_FOUND);
+        return file;
+    }
+
+    @PostMapping("/api/library/properties")
+    @Access(roles = {ADMIN, AUTHOR})
+    public java.util.Map<String, String> properties(@RequestAttribute("currentAccount") AccountService.Account user,
+                                                    @RequestBody OpenRequest input) throws IOException {
+        Path file = noteFile(user, input);
         String raw = Files.readString(file);
-        var doc = parser.parse(raw, filename, LocalDate.now(), source);
-        if (doc.post().visibility() != Visibility.PRIVATE) throw new ResponseStatusException(FORBIDDEN);
+        var doc = parser.parse(raw, file.getFileName().toString(), LocalDate.now(), input.source());
+        return java.util.Map.of("yaml", extractHeader(raw, doc.body()));
+    }
+
+    private String extractHeader(String raw, String body) {
         String normalized = raw.replaceFirst("^\uFEFF", "").replace("\r\n", "\n").replace('\r', '\n');
-        String header = normalized.substring(0, normalized.length() - doc.body().length());
+        return normalized.substring(0, normalized.length() - body.length());
+    }
+
+    @PostMapping("/api/library/edit")
+    @Access(roles = {ADMIN, AUTHOR})
+    public Opened open(@RequestAttribute("currentAccount") AccountService.Account user,
+                       @RequestBody OpenRequest input, HttpSession session) throws IOException {
+        Path file = noteFile(user, input);
+        String raw = Files.readString(file);
+        var doc = parser.parse(raw, file.getFileName().toString(), LocalDate.now(), input.source());
+        if (doc.post().visibility() != Visibility.PRIVATE) throw new ResponseStatusException(FORBIDDEN);
+        String header = extractHeader(raw, doc.body());
         String revision = UUID.randomUUID().toString();
         session.setAttribute("edit-" + revision, new Edit(user.id(), file, header, doc.post().title(),
                 digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8))));

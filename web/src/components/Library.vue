@@ -2,6 +2,7 @@
 import { computed, nextTick, watch, onMounted, onUnmounted, ref, shallowReactive } from 'vue'
 import { PanelRight } from 'lucide-vue-next'
 import LibraryOutline from './LibraryOutline.vue'
+import NoteProperties from './NoteProperties.vue'
 import { Trash2, History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, FolderPlus, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { buildTree as categoryTree, categoryPath, includesCategory, type Branch as Category } from '../lib/catalog'
 import NotePreview from './NotePreview.vue'
@@ -443,6 +444,10 @@ const drafts = ref<DraftTab[]>([])
 const editors = shallowReactive(new Map<number, InstanceType<typeof DraftEditor>>())
 const currentEditor = computed(() => editors.get(draftFor(selected.value)?.id ?? -1))
 const outline = ref(false)
+const panel = ref<'outline' | 'properties'>('outline')
+watch(() => outline.value && !focus.value, visible => {
+  if (visible) panel.value = 'outline'
+})
 let nextDraft = 0
 function draftFor(path: string) {
   return drafts.value.find(d => d.path === path)
@@ -1088,7 +1093,7 @@ onUnmounted(() => {
       <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
       <strong>{{ admin ? '知识库' : '创作中心' }}</strong>
       <button title="刷新文件" :disabled="busy" @click="load()"><RefreshCw /></button>
-      <button v-if="!focus" title="文章大纲" aria-label="文章大纲" :aria-pressed="outline" @click="outline = !outline"><PanelRight /></button>
+      <button v-if="!focus" title="大纲与属性" aria-label="大纲与属性" :aria-pressed="outline" @click="outline = !outline"><PanelRight /></button>
       <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
       <div v-if="picked.size" class="clip selection">
         <span>已选 {{ picked.size }} 项</span>
@@ -1351,10 +1356,15 @@ onUnmounted(() => {
       <article v-else-if="!draftFor(selected)"><p>{{ busy ? '正在读取…' : failed ? '读取失败，请刷新重试' : '从列表选择文章开始阅读' }}</p></article>
       </div>
       <LibraryOutline v-if="outline && !focus" :key="selected"
+        v-model:panel="panel"
         :body="currentEditor?.body ?? active?.body ?? ''"
         :host="currentEditor ? (currentEditor.reading ? currentEditor.preview : undefined) : reader"
         :line="currentEditor?.textField?.line ?? 0"
-        @jump="currentEditor?.textField?.jump($event)" @close="outline = false" />
+        @jump="currentEditor?.textField?.jump($event)" @close="outline = false">
+        <NoteProperties v-if="active || currentEditor" :note="active" :title="currentEditor?.title ?? active?.title ?? ''"
+          :editable="!!currentEditor && active?.visibility === 'PRIVATE'" @edit="editFacets(selected)" />
+        <p v-else>请选择笔记</p>
+      </LibraryOutline>
     </div>
   </div>
 </template>

@@ -6,6 +6,7 @@ import { ArrowUp, ChevronRight, X } from 'lucide-vue-next'
 const props = defineProps<{ body: string, host?: HTMLElement, line: number }>()
 const emit = defineEmits<{ jump: [line: number], close: [] }>()
 const parser = new MarkdownIt()
+const panel = defineModel<'outline' | 'properties'>('panel', { required: true })
 const folded = ref(new Set<number>())
 const width = ref(Number(localStorage.getItem('library.outline.width')) || 248)
 const headings = computed(() => {
@@ -73,17 +74,19 @@ function resize(event: PointerEvent) {
 </script>
 
 <template>
-  <aside class="library-outline" aria-label="大纲" :style="{ width: width + 'px' }">
+  <aside class="library-outline" aria-label="大纲与属性" :style="{ width: width + 'px' }">
     <div class="grip" @pointerdown="($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
       @pointermove="resize" @lostpointercapture="saveWidth()" />
     <div class="tools">
-      <strong>大纲</strong>
-      <button title="返回顶部" @click="go(-1)"><ArrowUp /></button>
-      <button title="关闭大纲" @click="emit('close')"><X /></button>
+      <button :aria-pressed="panel === 'outline'" @click="panel = 'outline'">大纲</button>
+      <button :aria-pressed="panel === 'properties'" @click="panel = 'properties'">属性</button>
+      <button v-if="panel === 'outline'" title="返回顶部" @click="go(-1)"><ArrowUp /></button>
+      <button title="关闭侧栏" @click="emit('close')"><X /></button>
     </div>
-    <div class="tree">
+    <slot v-if="panel === 'properties'" />
+    <div v-show="panel === 'outline'" class="tree">
       <p v-if="!rows.length">正文暂无标题</p>
-      <div v-for="row in rows" :key="row.i" :style="{ paddingLeft: row.depth * 14 + 'px' }" :class="{ active: current === row.i }">
+      <div v-for="row in rows" :key="row.i" :style="{ paddingLeft: row.depth * 14 + 'px' }">
         <button v-if="row.branch" :aria-expanded="!folded.has(row.i)" :aria-label="folded.has(row.i) ? '展开' : '收起'"
           @click="folded.has(row.i) ? folded.delete(row.i) : folded.add(row.i)"><ChevronRight /></button>
         <button class="label" :aria-current="current === row.i" :title="row.label" @click="go(row.i)">{{ row.label }}</button>
@@ -97,7 +100,8 @@ function resize(event: PointerEvent) {
 .grip { position: absolute; inset: 0 auto 0 -4px; width: 8px; cursor: col-resize; touch-action: none; }
 .tools, .tree > div { display: flex; align-items: center; }
 .tools { padding: 8px 12px; border-bottom: 1px solid var(--line); }
-strong { margin-right: auto; }
+.tools button:nth-child(2) { margin-right: auto; }
+.tools [aria-pressed=true] { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .tree { overflow: auto; padding: 10px; }
 .tree > div { box-sizing: border-box; width: 100%; }
 .tree > div, button { border-radius: 5px; }
@@ -107,7 +111,7 @@ svg { display: block; width: 16px; height: 16px; }
 .label { text-align: left; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-block: 8px; }
 .label:only-child { margin-left: 26px; }
 button:hover:not([aria-current=true]) { background: var(--line); }
-.active { color: var(--accent); background: var(--accent-soft); }
+.label[aria-current=true] { color: var(--accent); background: var(--accent-soft); }
 p { text-align: center; color: var(--muted); }
 @media(max-width:1150px) {
   .library-outline { position: absolute; inset: 0 0 0 auto; z-index: 3; max-width: 85vw; box-shadow: -6px 0 16px #0001; }
