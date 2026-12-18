@@ -358,8 +358,10 @@ function remember(event: Event) {
   clearTimeout(timer)
   timer = window.setTimeout(save, 200)
 }
-watch(active, note => {
-  if (!note || !reader.value) return
+watch(active, async note => {
+  // NotePreview 在本轮 DOM 更新结束时才插入正文。
+  await nextTick()
+  if (!note || active.value !== note || !reader.value) return
   reader.value.scrollTop = positions.get(note.source) ?? 0
   strip.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }, { flush: 'post' })

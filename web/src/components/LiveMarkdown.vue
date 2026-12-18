@@ -138,7 +138,14 @@ onMounted(() => {
       } }),
     ],
   })
-  editor.scrollDOM.scrollTop = props.position ?? 0
+  const position = props.position
+  if (position) {
+    // 等 CodeMirror 按实际字体测量行高后再恢复滚动位置。
+    editor.requestMeasure({
+      read: () => position,
+      write: (top, view) => { view.scrollDOM.scrollTop = top },
+    })
+  }
 })
 watch(() => props.readonly, value => editor?.dispatch({ effects: lock.reconfigure(EditorState.readOnly.of(value)) }))
 onBeforeUnmount(() => editor?.destroy())
