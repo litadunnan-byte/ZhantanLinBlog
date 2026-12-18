@@ -4,11 +4,13 @@ import { Compartment, EditorState, StateEffect, type Range } from '@codemirror/s
 import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, undo, redo, undoDepth, redoDepth } from '@codemirror/commands'
 import { Bold, Italic, Strikethrough, Code, Link2, List, ListOrdered, ListChecks, TextQuote, Undo2, Redo2 } from 'lucide-vue-next'
-import { formatBlock, insertLink } from '../lib/markdownBlocks'
+import { SquareCode } from 'lucide-vue-next'
+import { formatBlock, insertLink, toggleCodeBlock } from '../lib/markdownBlocks'
 import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
 import { markdownKeys } from '../lib/markdownKeys'
+import { codeHeader } from '../lib/codeHeader'
 import { deletePair, pairHandler } from '../lib/markdownPairs'
 import { documentSearch, markdownShortcuts, toggleEmphasis } from '../lib/markdownShortcuts'
 
@@ -21,12 +23,16 @@ const line = ref(0)
 const undoable = ref(false)
 const redoable = ref(false)
 const heading = ref(0)
-const tools = [
+const inlineTools = [
   { label: '粗体', shortcut: 'Ctrl+B', icon: Bold, run: toggleEmphasis('**') },
   { label: '斜体', shortcut: 'Ctrl+I', icon: Italic, run: toggleEmphasis('*') },
   { label: '删除线', icon: Strikethrough, run: toggleEmphasis('~~') },
   { label: '行内代码', icon: Code, run: toggleEmphasis('`') },
+  { label: '代码块', icon: SquareCode, run: toggleCodeBlock },
   { label: '插入链接', icon: Link2, run: insertLink },
+]
+const tools = [
+  ...inlineTools,
   { label: '无序列表', icon: List, run: formatBlock('bullet') },
   { label: '有序列表', icon: ListOrdered, run: formatBlock('ordered') },
   { label: '任务列表', icon: ListChecks, run: formatBlock('task') },
@@ -34,10 +40,60 @@ const tools = [
   { label: '撤销', shortcut: 'Ctrl+Z', icon: Undo2, run: undo },
   { label: '重做', shortcut: 'Ctrl+Y', icon: Redo2, run: redo },
 ]
+const floating = ref<HTMLElement>()
+const placement = ref<{ left: string, top: string }>()
+let frame = 0
+let dragging = false
+let dismissed = false
+
+function positionTools() {
+  frame = 0
+  const bar = floating.value
+  const selection = window.getSelection()
+  if (!editor?.hasFocus || !bar || !host.value || dragging || dismissed || props.readonly ||
+      editor.compositionStarted || editor.state.selection.ranges.length !== 1 ||
+      !selection?.rangeCount || selection.isCollapsed || !editor.contentDOM.contains(selection.anchorNode)) {
+    placement.value = undefined
+    return
+  }
+  const range = selection.getRangeAt(0)
+  const text = range.getBoundingClientRect()
+  const bounds = editor.scrollDOM.getBoundingClientRect()
+  const origin = host.value.getBoundingClientRect()
+  const { width, height } = bar.getBoundingClientRect()
+  const above = text.top - height - 6
+  const top = above >= bounds.top ? above : text.bottom + 6
+  if (!text.width || text.bottom <= bounds.top || text.top >= bounds.bottom ||
+      top + height > bounds.bottom || width > bounds.width) {
+    placement.value = undefined
+    return
+  }
+  const left = Math.max(bounds.left, Math.min(bounds.right - width, (text.left + text.right - width) / 2))
+  placement.value = { left: left - origin.left + 'px', top: top - origin.top + 'px' }
+}
+function scheduleTools() {
+  if (!frame && (placement.value || (editor?.hasFocus && !editor.state.selection.main.empty)))
+    frame = requestAnimationFrame(positionTools)
+}
+function finishSelection() {
+  if (!dragging) return
+  dragging = false
+  scheduleTools()
+}
+function dismissTools() {
+  if (!placement.value) return false
+  dismissed = true
+  placement.value = undefined
+  return true
+}
 function applyFormat(command: (view: EditorView) => boolean) {
   if (!editor || props.readonly) return
   command(editor)
   editor.focus()
+  if (command === insertLink) {
+    dismissed = true
+    placement.value = undefined
+  }
 }
 function headingLevel(text: string) {
   return /^\s*(#{1,6})(?:\s|$)/.exec(text)?.[1].length ?? 0
@@ -60,6 +116,16 @@ function toggleTask(index: number) {
   })
 }
 defineExpose({ focus: () => editor?.focus(), line, jump, toggleTask })
+
+class CodeHeader extends WidgetType {
+  constructor(readonly language: string, readonly start: number, readonly end: number) { super() }
+  eq(other: CodeHeader) {
+    return other.language === this.language && other.start === this.start && other.end === this.end
+  }
+  toDOM(view: EditorView) {
+    return codeHeader(this.language, () => view.state.sliceDoc(this.start, this.end))
+  }
+}
 
 class TaskBox extends WidgetType {
   constructor(readonly index: number, readonly checked: boolean) { super() }
@@ -198,9 +264,24 @@ function decorate(view: EditorView) {
         }
       } else if (name === 'FencedCode') {
         const active = selected(from, to)
-        for (const marker of node.getChildren('CodeMark')) conceal(marker.from, marker.to, active)
+        const last = state.doc.lineAt(to)
+        const begin = Math.max(line.number, state.doc.lineAt(viewport.from).number)
+        const end = Math.min(last.number, state.doc.lineAt(viewport.to).number)
+        for (let i = begin; i <= end; i++) {
+          const classes = 'md-block' + (i === line.number ? ' md-block-start' : '') + (i === last.number ? ' md-block-end' : '')
+          ranges.push(Decoration.line({ class: classes }).range(state.doc.line(i).from))
+        }
+        const markers = node.getChildren('CodeMark')
+        for (const marker of markers) conceal(marker.from, marker.to, active)
         const info = node.getChild('CodeInfo')
         if (info) conceal(info.from, info.to, active)
+        if (!active && line.number === begin) {
+          const language = info ? state.sliceDoc(info.from, info.to).split(/\s/)[0] : ''
+          const start = Math.min(to, line.to + 1)
+          const stop = markers.length > 1 ? Math.max(start, last.from - 1) : to
+          ranges.push(Decoration.widget({ widget: new CodeHeader(language, start, stop), side: -1 }).range(from))
+        }
+        return false
       } else if (name === 'CodeText') mark(from, to, 'code')
     },
   })
@@ -249,11 +330,14 @@ onMounted(() => {
       markdown({ extensions: GFM, addKeymap: false }), history(),
       codeFolding({ placeholderDOM: () => document.createElement('span') }),
       pairHandler, documentSearch,
-      keymap.of([{ key: 'Backspace', run: deletePair }, ...markdownShortcuts, ...markdownKeys, ...historyKeymap, ...defaultKeymap]),
+      keymap.of([{ key: 'Escape', run: dismissTools }, { key: 'Backspace', run: deletePair },
+        ...markdownShortcuts, ...markdownKeys, ...historyKeymap, ...defaultKeymap]),
       live, EditorView.lineWrapping, placeholder('开始写作…'),
       lock.of(EditorState.readOnly.of(props.readonly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 正文', spellcheck: 'false' }),
       EditorView.updateListener.of(update => {
+        if (update.selectionSet || update.docChanged) dismissed = false
+        if (update.selectionSet || update.docChanged || update.focusChanged || update.geometryChanged) scheduleTools()
         if (update.selectionSet || update.docChanged) {
           const row = update.state.doc.lineAt(update.state.selection.main.head)
           line.value = row.number - 1
@@ -270,13 +354,17 @@ onMounted(() => {
           return true
         },
         scroll: (_, view) => {
-        const top = view.scrollDOM.scrollTop
-        emit('position', top)
-        const block = view.lineBlockAtHeight(top + 10)
-        line.value = view.state.doc.lineAt(block.from).number - 1
-      } }),
+          scheduleTools()
+          const top = view.scrollDOM.scrollTop
+          emit('position', top)
+          const block = view.lineBlockAtHeight(top + 10)
+          line.value = view.state.doc.lineAt(block.from).number - 1
+        },
+      }),
     ],
   })
+  window.addEventListener('pointerup', finishSelection)
+  window.addEventListener('pointercancel', finishSelection)
   heading.value = headingLevel(editor.state.doc.line(1).text)
   const position = props.position
   if (position) {
@@ -288,7 +376,12 @@ onMounted(() => {
   }
 })
 watch(() => props.readonly, value => editor?.dispatch({ effects: lock.reconfigure(EditorState.readOnly.of(value)) }))
-onBeforeUnmount(() => editor?.destroy())
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerup', finishSelection)
+  window.removeEventListener('pointercancel', finishSelection)
+  cancelAnimationFrame(frame)
+  editor?.destroy()
+})
 </script>
 
 <template>
@@ -305,7 +398,16 @@ onBeforeUnmount(() => editor?.destroy())
       <component :is="tool.icon" :size="16" />
     </button>
   </div>
-  <div ref="host" class="live" />
+  <div class="live">
+    <div ref="host" class="editor-host" @pointerdown="dragging = true; placement = undefined" />
+    <div ref="floating" class="selection-tools" role="group" aria-label="选区格式"
+      :style="placement ?? { visibility: 'hidden' }" @mousedown.prevent>
+      <button v-for="tool in inlineTools" :key="tool.label" type="button" tabindex="-1"
+        :title="tool.label" :aria-label="tool.label" @click="applyFormat(tool.run)">
+        <component :is="tool.icon" :size="16" />
+      </button>
+    </div>
+  </div>
 </template>
 
 <style scoped>
@@ -315,10 +417,14 @@ onBeforeUnmount(() => editor?.destroy())
 .format-bar button:hover:enabled, .format-bar select:hover { color: var(--accent); background: var(--accent-soft); }
 .format-bar button:disabled { opacity: .35; cursor: default; }
 .format-bar button[aria-label="撤销"] { margin-left: auto; }
-@container (max-width: 420px) {
+@container (max-width: 455px) {
   .format-bar button { padding-inline: 4px; }
 }
-.live { flex: 1; min-height: 0; min-width: 0; margin-left: -20px; }
+.live { position: relative; flex: 1; min-height: 0; min-width: 0; margin-left: -20px; }
+.editor-host { height: 100%; }
+.selection-tools { position: absolute; display: flex; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); box-shadow: 0 3px 14px #0002; color: var(--ink); z-index: 1; }
+.selection-tools button { display: flex; border: 0; padding: 7px; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
+.selection-tools button:hover { background: var(--accent-soft); color: var(--accent); }
 .live :deep(.cm-editor) { height: 100%; outline: none; }
 .live :deep(.cm-panels) { background: var(--surface); color: var(--ink); border-color: var(--line); margin-left: 20px; }
 .live :deep(.cm-panel.cm-search) { padding: 6px 30px 6px 8px; font: 13px/2 var(--sans); }
@@ -331,6 +437,17 @@ onBeforeUnmount(() => editor?.destroy())
 .live :deep(.cm-scroller) { overflow: auto; font: 17px/1.95 var(--sans); }
 .live :deep(.cm-content) { padding: 0 0 12vh 20px; caret-color: var(--accent); }
 .live :deep(.cm-line) { padding: 0; }
+.live :deep(.cm-line.md-block) {
+  background: var(--surface);
+  color: var(--ink);
+  font: 15px/1.75 var(--mono);
+  padding-inline: 16px;
+}
+.live :deep(.md-block-start) { position: relative; border-radius: 10px 10px 0 0; padding-top: 8px; }
+.live :deep(.md-block-end) { border-radius: 0 0 10px 10px; padding-bottom: 3px; }
+.live :deep(.md-block-start.md-block-end) { border-radius: 10px; }
+.live :deep(.md-block-start .note-code-header) { position: absolute; inset: 6px 12px auto 16px; pointer-events: none; }
+.live :deep(.note-code-header button) { pointer-events: auto; }
 .live :deep(.md-heading) { font-weight: 700; font-size: 1.1em; line-height: 1.55; padding: .4em 0; }
 .live :deep(.md-h1) { font-size: 1.75em; }
 .live :deep(.md-h2) { font-size: 1.4em; }

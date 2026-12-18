@@ -4,6 +4,7 @@ import MarkdownIt from 'markdown-it'
 import tasks from 'markdown-it-task-lists'
 import DOMPurify from 'dompurify'
 import '../reader.css'
+import { codeHeader } from '../lib/codeHeader'
 
 const props = defineProps<{ body: string, editable?: boolean }>()
 const emit = defineEmits<{ task: [line: number] }>()
@@ -77,6 +78,14 @@ watch([host, () => props.body], ([element, body]) => {
   if (fragment) {
     renderReferences(fragment)
     prepareLists(fragment)
+    for (const code of fragment.querySelectorAll('pre > code')) {
+      const language = [...code.classList].find(name => name.startsWith('language-'))?.slice(9) ?? ''
+      const block = document.createElement('div')
+      block.className = 'note-code-block'
+      const pre = code.parentElement!
+      pre.replaceWith(block)
+      block.append(codeHeader(language, () => (code.textContent ?? '').replace(/\n$/, '')), pre)
+    }
     element.replaceChildren(fragment)
   }
 }, { flush: 'post' })
@@ -85,6 +94,9 @@ watch([host, () => props.body], ([element, body]) => {
 <template><div ref="host" class="prose" /></template>
 
 <style scoped>
+.prose :deep(.note-code-block) { margin: 1em 0; padding: 8px 16px 14px; background: var(--surface); border-radius: 10px; }
+.prose :deep(.note-code-block pre) { margin: 6px 0 0; overflow-x: auto; }
+.prose :deep(.note-code-block pre code) { font: 15px/1.75 var(--mono); padding: 0; background: transparent; }
 .prose :deep(li) { position: relative; }
 .prose :deep(li::marker) { color: var(--muted); }
 .prose :deep(ul > li.task-list-item) { list-style: none; }

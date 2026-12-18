@@ -1,4 +1,43 @@
 import type { StateCommand } from '@codemirror/state'
+import { syntaxTree } from '@codemirror/language'
+
+export const toggleCodeBlock: StateCommand = ({ state, dispatch }) => {
+  if (state.readOnly || state.selection.ranges.length !== 1) return false
+  const { doc } = state
+  const range = state.selection.main
+  const first = doc.lineAt(range.from)
+  const from = range.empty ? first.from : range.from
+  const trailingBreak = !range.empty && range.to === doc.lineAt(range.to).from
+  const to = range.empty ? first.to : range.to - Number(trailingBreak)
+  let node = syntaxTree(state).resolveInner(from, 1)
+  while (node.parent && node.name !== 'FencedCode') node = node.parent
+  let start = from, end = to, insert: string, shift: number
+  if (node.name === 'FencedCode' && to <= node.to) {
+    const [open, close] = node.getChildren('CodeMark')
+    if (!open || !close || node.parent?.name !== 'Document') return false
+    start = doc.lineAt(open.from).from
+    end = doc.lineAt(close.to).to
+    const content = doc.lineAt(open.from).to + 1
+    insert = state.sliceDoc(content, Math.max(content, doc.lineAt(close.from).from - 1))
+    shift = start - content
+  } else {
+    const text = state.sliceDoc(from, to)
+    // 围栏必须长于正文里的反引号串，避免示例代码提前闭合。
+    const length = (text.match(/`+/g) ?? []).reduce((n, run) => Math.max(n, run.length + 1), 3)
+    const fence = '`'.repeat(length)
+    const prefix = (from === first.from ? '' : '\n') + fence + '\n'
+    const suffix = '\n' + fence + (to === doc.lineAt(to).to ? '' : '\n')
+    insert = prefix + text + suffix
+    shift = prefix.length
+  }
+  const map = (pos: number) => Math.max(start, Math.min(start + insert.length, Math.min(pos, to) + shift))
+  dispatch(state.update({
+    changes: { from: start, to: end, insert },
+    selection: { anchor: map(range.anchor), head: map(range.head) },
+    userEvent: 'input.format', scrollIntoView: true,
+  }))
+  return true
+}
 
 type Block = 'bullet' | 'ordered' | 'task' | 'quote' | number
 

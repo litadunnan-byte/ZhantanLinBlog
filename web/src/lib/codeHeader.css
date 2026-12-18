@@ -1,0 +1,32 @@
+.note-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font: 500 12px/1.5 var(--sans);
+  user-select: none;
+}
+.note-code-header > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.note-code-header button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: inherit;
+  background: transparent;
+  padding: 4px;
+  border: none;
+  border-radius: 4px;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.note-code-header button::before {
+  content: '';
+  width: 9px;
+  height: 10px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  box-shadow: -2px -2px var(--surface), -3px -3px currentColor;
+}
+.note-code-header button:hover { color: var(--accent); }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EditorState } from '@codemirror/state'
 import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
-import { formatBlock, insertLink } from '../src/lib/markdownBlocks.ts'
+import { formatBlock, insertLink, toggleCodeBlock } from '../src/lib/markdownBlocks.ts'
 import { toggleEmphasis } from '../src/lib/markdownShortcuts.ts'
 
 function apply(command, doc, anchor = 0, head = doc.length) {
@@ -11,6 +11,30 @@ function apply(command, doc, anchor = 0, head = doc.length) {
   command({ state, dispatch: tr => { state = tr.state } })
   return state
 }
+
+test('空行插入代码块后光标置于围栏内', () => {
+  const state = apply(toggleCodeBlock, '')
+  assert.equal(state.doc.toString(), '```\n\n```')
+  assert.equal(state.selection.main.head, 4)
+})
+
+test('行内选区独立成块，保留前后文字', () => {
+  const state = apply(toggleCodeBlock, '前示例后', 3, 1)
+  assert.equal(state.doc.toString(), '前\n```\n示例\n```\n后')
+  assert.equal(state.selection.main.anchor, 8)
+  assert.equal(state.selection.main.head, 6)
+})
+
+test('代码中已有围栏时加长外层，重复点击取消', () => {
+  const source = '示例\n```\n结束'
+  const state = apply(toggleCodeBlock, source)
+  assert.equal(state.doc.toString(), '````\n' + source + '\n````')
+  assert.equal(apply(toggleCodeBlock, state.doc.toString(), 5, 5 + source.length).doc.toString(), source)
+})
+
+test('选区以换行结束时下一段留在块外', () => {
+  assert.equal(apply(toggleCodeBlock, 'a\nb', 0, 2).doc.toString(), '```\na\n```\nb')
+})
 
 for (const [kind, prefix] of [['bullet', '- '], ['task', '- [ ] '], ['ordered', '1. '], ['quote', '> '], [3, '### ']]) {
   test('空行插入 ' + prefix, () => {
