@@ -13,6 +13,7 @@ import { markdownKeys } from '../lib/markdownKeys'
 import { codeHeader } from '../lib/codeHeader'
 import { deletePair, pairHandler } from '../lib/markdownPairs'
 import { documentSearch, markdownShortcuts, toggleEmphasis } from '../lib/markdownShortcuts'
+import { slashCommands } from '../lib/slashCommands'
 
 const props = defineProps<{ modelValue: string, readonly: boolean, position?: number }>()
 const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value: number] }>()
@@ -329,7 +330,7 @@ onMounted(() => {
     extensions: [
       markdown({ extensions: GFM, addKeymap: false }), history(),
       codeFolding({ placeholderDOM: () => document.createElement('span') }),
-      pairHandler, documentSearch,
+      pairHandler, documentSearch, slashCommands,
       keymap.of([{ key: 'Escape', run: dismissTools }, { key: 'Backspace', run: deletePair },
         ...markdownShortcuts, ...markdownKeys, ...historyKeymap, ...defaultKeymap]),
       live, EditorView.lineWrapping, placeholder('开始写作…'),
@@ -426,6 +427,12 @@ onBeforeUnmount(() => {
 .selection-tools button { display: flex; border: 0; padding: 7px; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
 .selection-tools button:hover { background: var(--accent-soft); color: var(--accent); }
 .live :deep(.cm-editor) { height: 100%; outline: none; }
+.live :deep(.cm-tooltip-autocomplete) { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 6px 22px #0002; padding: 5px; }
+.live :deep(.cm-tooltip-autocomplete > ul) { font: 14px/1.5 var(--sans); min-width: min(230px, 65vw); max-height: min(290px, 40vh); }
+.live :deep(.cm-tooltip-autocomplete > ul > li) { padding: 6px 10px; border-radius: 5px; cursor: pointer; }
+.live :deep(.cm-tooltip-autocomplete > ul > li:hover) { background: var(--surface); }
+.live :deep(.cm-tooltip-autocomplete > ul > li[aria-selected=true]) { background: var(--accent-soft); color: var(--accent); }
+.live :deep(.cm-completionDetail) { float: right; color: var(--muted); font: 12px/21px var(--mono); }
 .live :deep(.cm-panels) { background: var(--surface); color: var(--ink); border-color: var(--line); margin-left: 20px; }
 .live :deep(.cm-panel.cm-search) { padding: 6px 30px 6px 8px; font: 13px/2 var(--sans); }
 .live :deep(.cm-search .cm-textfield) { width: min(180px, 95%); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; color: inherit; background: var(--bg); }
