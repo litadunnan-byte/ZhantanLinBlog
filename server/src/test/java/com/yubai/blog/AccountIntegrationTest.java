@@ -32,6 +32,7 @@ class AccountIntegrationTest {
     @org.springframework.test.context.DynamicPropertySource
     static void contentDirectory(org.springframework.test.context.DynamicPropertyRegistry properties) {
         properties.add("blog.content-dir", () -> directory.toString());
+        properties.add("blog.media-dir", () -> directory.resolve(".media").toString());
     }
 
     @Autowired AccountService accounts;
@@ -624,6 +625,28 @@ class AccountIntegrationTest {
                 .content(mapper.writeValueAsString(java.util.Map.of("title","Revised","body","new body","revision",revision))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.source").value("edit.md"));
         assertThat(java.nio.file.Files.readString(file)).contains("custom: [x, y] # keep", "Revised", "new body");
+    }
+
+    @Test
+    void privateImages(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        String path = "/api/library/images/" + id + "/" + UUID.randomUUID();
+        var bytes = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(2, 2, 1), "png", bytes);
+        mvc.perform(post(path).session(session).header("X-Blog-Request","1")
+                .contentType("application/octet-stream").content("<svg/>")).andExpect(status().isUnsupportedMediaType());
+        String response = mvc.perform(post(path).session(session).header("X-Blog-Request","1")
+                .contentType("application/octet-stream").content(bytes.toByteArray()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String url = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).get("url").asText();
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+        mvc.perform(get(url.replace("/images/" + id, "/images/" + (id + 1))).session(session))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(url).session(session)).andExpect(status().isOk())
+                .andExpect(content().contentType("image/png")).andExpect(content().bytes(bytes.toByteArray()));
     }
 
     @Test

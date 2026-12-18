@@ -18,6 +18,7 @@ const entries: Entry[] = [
   { label: '行内代码', keyword: 'inline', before: '`', after: '`' },
   { label: '双链', keyword: 'wiki', before: '[[', after: ']]' },
   { label: '插入链接', keyword: 'link', before: '[', placeholder: '链接文字', after: '](https://)' },
+  { label: '插入外链图片', keyword: 'image', before: '![图片说明](', placeholder: 'https://', after: ')' },
   { label: '分隔线', keyword: 'hr', before: '---\n' },
 ]
 

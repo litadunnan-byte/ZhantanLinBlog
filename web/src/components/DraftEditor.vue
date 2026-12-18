@@ -5,7 +5,7 @@ import NotePreview from './NotePreview.vue'
 import type { DraftCache, LocalDraft } from '../lib/draftCache'
 import { Lock, Save, Star, BookOpen, PenLine, Settings } from 'lucide-vue-next'
 
-const props = defineProps<{ cache: DraftCache, recovered?: LocalDraft, modifiedAt?: number, folder: string, refreshing: boolean, external?: boolean, active: boolean, initial?: { title: string, source: string, body: string, revision: string }, favorite: boolean, saving: boolean, position?: number }>()
+const props = defineProps<{ cache: DraftCache, recovered?: LocalDraft, modifiedAt?: number, folder: string, refreshing: boolean, external?: boolean, active: boolean, initial?: { title: string, source: string, body: string, revision: string, mediaId?: string }, favorite: boolean, saving: boolean, position?: number }>()
 const emit = defineEmits<{ facets: [], favorite: [], discard: [], position: [value: number], finish: [source: string], saved: [source: string, title: string, body: string, modifiedAt: number], label: [title: string], changed: [dirty: boolean] }>()
 const titleField = ref<HTMLInputElement>()
 const textField = ref<InstanceType<typeof LiveMarkdown>>()
@@ -24,6 +24,7 @@ let timer: number | undefined
 let writing: Promise<void> | undefined
 const cacheId = props.recovered?.id ?? crypto.randomUUID?.() ?? String(Math.random())
 let creationId = props.recovered?.creationId ?? crypto.randomUUID?.()
+const mediaId = ref(props.initial?.mediaId ?? creationId)
 let baseTime = props.recovered?.modifiedAt ?? props.modifiedAt
 let backupTimer: number | undefined
 let retry = 0
@@ -126,6 +127,7 @@ async function write(mode: 'save' | 'overwrite' | 'copy' = 'save') {
     const data = await response.json()
     retry = 0
     baseTime = data.modifiedAt
+    mediaId.value = data.mediaId ?? mediaId.value
     creationId = crypto.randomUUID?.()
     conflict.value = false
     source.value = data.source
@@ -243,6 +245,7 @@ onUnmounted(() => {
       <input ref="titleField" v-model="title" :readonly="leaving" placeholder="未命名" aria-label="笔记标题"
         maxlength="255" @keydown.enter="enterBody" />
       <LiveMarkdown ref="textField" v-model="body" :readonly="leaving" :position="position"
+        :owner="cache.owner" :media-id="mediaId"
         @position="emit('position', $event)" />
     </div>
     <footer>{{ body.length }} 字符</footer>

@@ -345,10 +345,14 @@ class PrivateDraftController {
     }
 
     record Draft(String title, String folder, String body, String revision, Long accountId, UUID creationId) {}
-    record Saved(String source, String revision, long modifiedAt) {}
+    record Saved(String source, String revision, long modifiedAt, UUID mediaId) {}
     private record Edit(long user, Path file, String header, String title, byte[] digest) {}
     record OpenRequest(String source) {}
-    record Opened(String title, String body, String revision) {}
+    record Opened(String title, String body, String revision, UUID mediaId) {}
+
+    private UUID mediaId(String slug) {
+        return UUID.nameUUIDFromBytes(slug.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
 
     record Facets(String source, long modifiedAt, String category, java.util.List<String> tags) {}
 
@@ -485,7 +489,7 @@ class PrivateDraftController {
         String revision = UUID.randomUUID().toString();
         session.setAttribute("edit-" + revision, new Edit(user.id(), file, header, doc.post().title(),
                 digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
-        return new Opened(doc.post().title(), doc.body(), revision);
+        return new Opened(doc.post().title(), doc.body(), revision, mediaId(doc.post().slug()));
     }
 
     private String header(Edit previous, String title) throws IOException {
@@ -573,7 +577,7 @@ class PrivateDraftController {
                 batches.remove(user.id());
                 logIndexFailure(user.id(), ex);
             }
-            return new Saved(saved, next, Files.getLastModifiedTime(file).toMillis());
+            return new Saved(saved, next, Files.getLastModifiedTime(file).toMillis(), mediaId(parsed.post().slug()));
         } catch (FileAlreadyExistsException ex) {
             throw new ResponseStatusException(CONFLICT);
         } catch (IOException ex) {

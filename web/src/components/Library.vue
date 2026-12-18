@@ -506,7 +506,7 @@ async function load(latest?: string, discard?: DraftTab) {
     busy.value = false
   }
 }
-type Existing = { title: string, body: string, revision: string, source: string }
+type Existing = { title: string, body: string, revision: string, source: string, mediaId?: string }
 type DraftTab = { recovered?: LocalDraft, external?: boolean, initial?: Existing, id: number, path: string, folder: string, title: string, dirty: boolean }
 const drafts = ref<DraftTab[]>([])
 const editors = shallowReactive(new Map<number, InstanceType<typeof DraftEditor>>())
@@ -1715,7 +1715,7 @@ pre { white-space: pre-wrap; font: 16px/1.95 var(--sans); }
   .user { display: none; }
 }
 @media(max-width:700px) {
-  section { position: absolute; inset: 0; width: 100%; z-index: 1; }
+  section { position: absolute; inset: 0 auto 0 0; width: min(285px, 75%); z-index: 1; }
   header { gap: 0; padding: 6px; }
   button, a { padding: 8px; }
 }

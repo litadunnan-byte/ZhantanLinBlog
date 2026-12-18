@@ -83,14 +83,17 @@ export function formatBlock(kind: Block): StateCommand {
   }
 }
 
-export const insertLink: StateCommand = ({ state, dispatch }) => {
+const insertMedia = (image: boolean): StateCommand => ({ state, dispatch }) => {
   if (state.readOnly || state.selection.ranges.length !== 1) return false
   const { from, to } = state.selection.main
-  const label = state.sliceDoc(from, to) || '链接文字'
-  const anchor = from + label.length + 3
+  const text = state.sliceDoc(from, to)
+  const prefix = image ? '![' + (text.replace(/[\[\]\\]/g, '\\$&').replace(/\n/g, ' ') || '图片说明') : '[' + (text || '链接文字')
+  const anchor = from + prefix.length + 2
   dispatch(state.update({
-    changes: { from, to, insert: '[' + label + '](https://)' },
+    changes: { from, to, insert: prefix + '](https://)' },
     selection: { anchor, head: anchor + 8 }, userEvent: 'input.format', scrollIntoView: true,
   }))
   return true
 }
+export const insertLink = insertMedia(false)
+export const insertImage = insertMedia(true)

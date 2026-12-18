@@ -4,8 +4,8 @@ import { Compartment, EditorState, StateEffect, type Range } from '@codemirror/s
 import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, undo, redo, undoDepth, redoDepth } from '@codemirror/commands'
 import { Bold, Italic, Strikethrough, Code, Link2, List, ListOrdered, ListChecks, TextQuote, Undo2, Redo2 } from 'lucide-vue-next'
-import { SquareCode } from 'lucide-vue-next'
-import { formatBlock, insertLink, toggleCodeBlock } from '../lib/markdownBlocks'
+import { ImagePlus, ImageUp, SquareCode } from 'lucide-vue-next'
+import { formatBlock, insertImage, insertLink, toggleCodeBlock } from '../lib/markdownBlocks'
 import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
@@ -15,11 +15,59 @@ import { deletePair, pairHandler } from '../lib/markdownPairs'
 import { documentSearch, markdownShortcuts, toggleEmphasis } from '../lib/markdownShortcuts'
 import { slashCommands } from '../lib/slashCommands'
 
-const props = defineProps<{ modelValue: string, readonly: boolean, position?: number }>()
+const props = defineProps<{ modelValue: string, readonly: boolean, position?: number, owner: number, mediaId?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value: number] }>()
 const host = ref<HTMLElement>()
 const lock = new Compartment()
 let editor: EditorView | undefined
+const picker = ref<HTMLInputElement>()
+const uploadStatus = ref('')
+const uploads = new Set<{ pos: number, controller: AbortController }>()
+function chooseImage() {
+  picker.value?.click()
+  return true
+}
+const uploading = ref(false)
+async function addImages(files: FileList, pos?: number) {
+  const view = editor
+  if (!view || props.readonly || !files.length) return
+  const batch = Array.from(files)
+  if (picker.value?.files === files) picker.value.value = ''
+  const path = '/api/library/images/' + props.owner + '/' + props.mediaId
+  const job = { pos: pos ?? view.state.selection.main.head, controller: new AbortController() }
+  uploads.add(job)
+  uploading.value = true
+  uploadStatus.value = ''
+  try {
+    for (const file of batch) {
+      if (!props.mediaId) throw new Error('无法获取图片目录，请刷新后重试。')
+      if (file.size > 10 * 1024 * 1024) throw new Error('单张图片不能超过 10 MB。')
+      if (!/^image\/(png|jpeg|gif)$/.test(file.type)) throw new Error('请选择 PNG、JPEG 或 GIF 图片。')
+      const response = await fetch(path, {
+        method: 'POST', body: file, signal: AbortSignal.any([job.controller.signal, AbortSignal.timeout(60000)]),
+        headers: { 'X-Blog-Request': '1', 'Content-Type': 'application/octet-stream' },
+      })
+      if (response.status === 413) throw new Error('图片超过 10 MB 或 4000 万像素。')
+      if (response.status === 415) throw new Error('图片格式不支持或文件损坏。')
+      if (!response.ok) throw new Error('图片上传失败，请检查登录状态后重试。')
+      const { url } = await response.json()
+      if (job.controller.signal.aborted || view.state.readOnly) return
+      if (!url?.startsWith(path + '/')) throw new Error('未取得图片地址。')
+      const label = file.name.replace(/\.[^.]+$/, '').replace(/[\[\]\\\r\n]/g, '') || '图片'
+      const insert = '![' + label + '](' + url + ')\n'
+      const at = job.pos
+      const move = view.state.selection.main.empty && view.state.selection.main.head === at
+      view.dispatch({ changes: { from: at, insert }, userEvent: 'input.image',
+        selection: move ? { anchor: at + insert.length } : undefined, scrollIntoView: move })
+      job.pos = at + insert.length
+    }
+  } catch (error) {
+    uploadStatus.value = error instanceof Error && error.message.endsWith('。') ? error.message : '图片上传中断，请重试。'
+  } finally {
+    uploads.delete(job)
+    uploading.value = uploads.size > 0
+  }
+}
 const line = ref(0)
 const undoable = ref(false)
 const redoable = ref(false)
@@ -31,9 +79,11 @@ const inlineTools = [
   { label: '行内代码', icon: Code, run: toggleEmphasis('`') },
   { label: '代码块', icon: SquareCode, run: toggleCodeBlock },
   { label: '插入链接', icon: Link2, run: insertLink },
+  { label: '插入外链图片', icon: ImagePlus, run: insertImage },
 ]
 const tools = [
   ...inlineTools,
+  { label: '上传本地图片', icon: ImageUp, run: chooseImage },
   { label: '无序列表', icon: List, run: formatBlock('bullet') },
   { label: '有序列表', icon: ListOrdered, run: formatBlock('ordered') },
   { label: '任务列表', icon: ListChecks, run: formatBlock('task') },
@@ -91,7 +141,7 @@ function applyFormat(command: (view: EditorView) => boolean) {
   if (!editor || props.readonly) return
   command(editor)
   editor.focus()
-  if (command === insertLink) {
+  if (command === insertLink || command === insertImage) {
     dismissed = true
     placement.value = undefined
   }
@@ -168,6 +218,28 @@ class ListFold extends WidgetType {
   }
 }
 
+class ImagePreview extends WidgetType {
+  constructor(readonly src: string, readonly alt: string) { super() }
+  eq(other: ImagePreview) { return this.src === other.src && this.alt === other.alt }
+  toDOM(view: EditorView) {
+    const img = document.createElement('img')
+    img.className = 'md-image'
+    img.alt = this.alt || '图片'
+    img.loading = 'lazy'
+    img.referrerPolicy = 'no-referrer'
+    img.onload = img.onerror = () => { if (img.isConnected) view.requestMeasure() }
+    img.onmousedown = event => {
+      if (event.button !== 0) return
+      event.preventDefault()
+      const anchor = view.posAtDOM(img)
+      view.focus()
+      view.dispatch({ selection: { anchor } })
+    }
+    img.src = this.src
+    return img
+  }
+}
+
 class Marker extends WidgetType {
   constructor(readonly text: string, readonly source: string) { super() }
   eq(other: Marker) { return other.text === this.text && other.source === this.source }
@@ -235,6 +307,18 @@ function decorate(view: EditorView) {
           : node.parent?.parent?.name === 'BulletList' ? '•' : ''
         if (here || !symbol) mark(from, to, 'syntax')
         else ranges.push(Decoration.replace({ widget: new Marker(symbol, state.sliceDoc(from, to)) }).range(from, to))
+      } else if (name === 'Image') {
+        const url = node.getChild('URL')
+        const end = node.getChildren('LinkMark')[1]
+        if (url && end && to <= line.to && !selected(from, to)) {
+          const src = state.sliceDoc(url.from, url.to)
+          if ((/^https?:\/\//i.test(src) && URL.canParse(src)) ||
+              /^\/api\/library\/images\/\d+\/[\da-f-]{36}\/[\da-f-]{36}\.(png|jpeg|gif)$/.test(src)) {
+            const alt = state.sliceDoc(from + 2, end.from).replace(/\\([\[\]\\])/g, '$1')
+            ranges.push(Decoration.replace({ widget: new ImagePreview(src, alt) }).range(from, to))
+          }
+        }
+        return false
       } else if (name === 'Link' && node.getChildren('LinkMark').length === 2 && !node.getChild('LinkLabel')) {
         const wiki = from > 0 && state.sliceDoc(from - 1, from) === '[' && state.sliceDoc(to, to + 1) === ']'
         const start = wiki ? from - 1 : from
@@ -337,6 +421,7 @@ onMounted(() => {
       lock.of(EditorState.readOnly.of(props.readonly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 正文', spellcheck: 'false' }),
       EditorView.updateListener.of(update => {
+        if (update.docChanged) for (const job of uploads) job.pos = update.changes.mapPos(job.pos, -1)
         if (update.selectionSet || update.docChanged) dismissed = false
         if (update.selectionSet || update.docChanged || update.focusChanged || update.geometryChanged) scheduleTools()
         if (update.selectionSet || update.docChanged) {
@@ -349,6 +434,26 @@ onMounted(() => {
         if (update.docChanged) emit('update:modelValue', update.state.doc.toString())
       }),
       EditorView.domEventHandlers({
+        paste(event) {
+          if (!event.clipboardData?.files.length) return false
+          event.preventDefault()
+          addImages(event.clipboardData.files)
+          return true
+        },
+        dragover(event) {
+          if (!event.dataTransfer?.types.includes('Files')) return false
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'copy'
+          return true
+        },
+        drop(event, view) {
+          if (!event.dataTransfer?.files.length) return false
+          event.preventDefault()
+          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
+          view.focus()
+          addImages(event.dataTransfer.files, pos)
+          return true
+        },
         mousedown: event => {
           if (event.button !== 0 || !(event.target as Element).closest('[data-note-target]')) return false
           event.preventDefault()
@@ -378,6 +483,7 @@ onMounted(() => {
 })
 watch(() => props.readonly, value => editor?.dispatch({ effects: lock.reconfigure(EditorState.readOnly.of(value)) }))
 onBeforeUnmount(() => {
+  for (const job of uploads) job.controller.abort()
   window.removeEventListener('pointerup', finishSelection)
   window.removeEventListener('pointercancel', finishSelection)
   cancelAnimationFrame(frame)
@@ -387,6 +493,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="format-bar" role="group" aria-label="正文格式">
+    <input ref="picker" hidden type="file" multiple accept="image/png,image/jpeg,image/gif"
+      @change="picker?.files?.length && addImages(picker.files)" />
     <select :value="heading" aria-label="标题级别" :disabled="readonly"
       @change="applyFormat(formatBlock(Number(($event.target as HTMLSelectElement).value)))">
       <option value="0">正文</option>
@@ -400,6 +508,10 @@ onBeforeUnmount(() => {
     </button>
   </div>
   <div class="live">
+    <div v-if="uploading || uploadStatus" class="upload-status" role="status">
+      {{ uploadStatus || '正在上传图片…' }}
+      <button v-if="uploadStatus" aria-label="关闭图片提示" @click="uploadStatus = ''">×</button>
+    </div>
     <div ref="host" class="editor-host" @pointerdown="dragging = true; placement = undefined" />
     <div ref="floating" class="selection-tools" role="group" aria-label="选区格式"
       :style="placement ?? { visibility: 'hidden' }" @mousedown.prevent>
@@ -423,6 +535,7 @@ onBeforeUnmount(() => {
 }
 .live { position: relative; flex: 1; min-height: 0; min-width: 0; margin-left: -20px; }
 .editor-host { height: 100%; }
+.upload-status { position: absolute; top: 0; right: 0; z-index: 2; background: var(--surface); padding: 6px 10px; font-size: 13px; }
 .selection-tools { position: absolute; display: flex; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); box-shadow: 0 3px 14px #0002; color: var(--ink); z-index: 1; }
 .selection-tools button { display: flex; border: 0; padding: 7px; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
 .selection-tools button:hover { background: var(--accent-soft); color: var(--accent); }
@@ -463,6 +576,7 @@ onBeforeUnmount(() => {
 .live :deep(.md-italic) { font-style: italic; }
 .live :deep(.md-strike) { text-decoration: line-through; }
 .live :deep(.md-link) { color: var(--accent); text-decoration: underline; }
+.live :deep(.md-image) { max-width: 100%; height: auto; vertical-align: middle; cursor: text; }
 .live :deep(.md-reference) { color: var(--accent); }
 .live :deep([data-note-target]) { cursor: pointer; }
 .live :deep(.md-code) { font: .92em var(--mono); background: var(--surface); }

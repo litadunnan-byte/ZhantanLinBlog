@@ -3,8 +3,16 @@ import assert from 'node:assert/strict'
 import { EditorState } from '@codemirror/state'
 import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
-import { formatBlock, insertLink, toggleCodeBlock } from '../src/lib/markdownBlocks.ts'
+import { formatBlock, insertImage, insertLink, toggleCodeBlock } from '../src/lib/markdownBlocks.ts'
 import { toggleEmphasis } from '../src/lib/markdownShortcuts.ts'
+
+test('外链图片以选区作为说明并选中地址', () => {
+  const state = apply(insertImage, '山[景]')
+  assert.equal(state.doc.toString(), '![山\\[景\\]](https://)')
+  const { from, to } = state.selection.main
+  assert.equal(state.sliceDoc(from, to), 'https://')
+  assert.equal(apply(insertImage, '').doc.toString(), '![图片说明](https://)')
+})
 
 function apply(command, doc, anchor = 0, head = doc.length) {
   let state = EditorState.create({ doc, selection: { anchor, head }, extensions: [markdown({ extensions: GFM })] })
