@@ -9,8 +9,20 @@ const parser = new MarkdownIt()
 const panel = defineModel<'outline' | 'properties' | 'links'>('panel', { required: true })
 const folded = ref(new Set<number>())
 const width = ref(Number(localStorage.getItem('library.outline.width')) || 248)
+// 编辑长文时合并连续输入产生的全文解析，阅读和切回大纲时立即同步。
+const outlineBody = ref(props.body)
+watch([() => props.body, () => props.host, panel], ([body, host, tab], previous, cleanup) => {
+  if (tab !== 'outline') return
+  if (host || previous[2] !== tab || previous[1] !== host) {
+    outlineBody.value = body
+    return
+  }
+  const timer = window.setTimeout(() => { outlineBody.value = body }, 160)
+  cleanup(() => window.clearTimeout(timer))
+})
 const headings = computed(() => {
-  const tokens = parser.parse(props.body, {})
+  if (panel.value !== 'outline') return []
+  const tokens = parser.parse(outlineBody.value, {})
   return tokens.flatMap((token, i) => {
     if (token.type !== 'heading_open' || !token.map) return []
     const label = tokens[i + 1]?.children?.map(child => child.content).join('').trim()
@@ -58,6 +70,15 @@ watch([() => props.host, headings], ([host, items], _, cleanup) => {
 
 function go(i: number) {
   const host = props.host
+  if (i >= 0 && outlineBody.value !== props.body) {
+    const previous = headings.value[i]
+    outlineBody.value = props.body
+    // 若增删了标题，优先定位刚才点击的同名标题，避免跳到无关章节。
+    if (headings.value[i]?.label !== previous?.label) {
+      i = headings.value.findIndex(item => item.label === previous?.label && item.level === previous?.level)
+      if (i < 0) return
+    }
+  }
   const line = headings.value[i]?.line ?? 0
   if (!host) emit('jump', line)
   else {
