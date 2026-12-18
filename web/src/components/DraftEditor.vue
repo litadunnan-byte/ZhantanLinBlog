@@ -24,7 +24,8 @@ let writing: Promise<void> | undefined
 
 watch(title, value => emit('label', value.trim() || '未命名'))
 watch(dirty, value => emit('changed', value))
-defineExpose({ finish })
+const preview = ref<HTMLElement>()
+defineExpose({ finish, body, reading, preview, textField })
 watch(() => props.external, changed => {
   if (changed && dirty.value) {
     clearTimeout(timer)
@@ -158,7 +159,7 @@ onUnmounted(() => {
       <button :disabled="refreshing || pending" @click="emit('discard')">放弃更改</button>
       <button v-if="conflict" :disabled="refreshing || pending" @click="resolveConflict('overwrite')">覆盖</button>
     </p>
-    <div v-show="reading" class="page preview">
+    <div v-show="reading" ref="preview" class="page preview">
       <h1>{{ title || '未命名' }}</h1>
       <NotePreview v-if="reading" :body="body" />
     </div>

@@ -12,7 +12,14 @@ const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value
 const host = ref<HTMLElement>()
 const lock = new Compartment()
 let editor: EditorView | undefined
-defineExpose({ focus: () => editor?.focus() })
+const line = ref(0)
+function jump(index: number) {
+  if (!editor) return
+  const anchor = editor.state.doc.line(Math.min(index + 1, editor.state.doc.lines)).from
+  editor.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'start', yMargin: 6 }) })
+  editor.focus()
+}
+defineExpose({ focus: () => editor?.focus(), line, jump })
 
 class Marker extends WidgetType {
   constructor(readonly text: string) { super() }
@@ -100,9 +107,16 @@ onMounted(() => {
       lock.of(EditorState.readOnly.of(props.readonly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 正文', spellcheck: 'false' }),
       EditorView.updateListener.of(update => {
+        if (update.selectionSet || update.docChanged)
+          line.value = update.state.doc.lineAt(update.state.selection.main.head).number - 1
         if (update.docChanged) emit('update:modelValue', update.state.doc.toString())
       }),
-      EditorView.domEventHandlers({ scroll: (_, view) => emit('position', view.scrollDOM.scrollTop) }),
+      EditorView.domEventHandlers({ scroll: (_, view) => {
+        const top = view.scrollDOM.scrollTop
+        emit('position', top)
+        const block = view.lineBlockAtHeight(top + 10)
+        line.value = view.state.doc.lineAt(block.from).number - 1
+      } }),
     ],
   })
   editor.scrollDOM.scrollTop = props.position ?? 0

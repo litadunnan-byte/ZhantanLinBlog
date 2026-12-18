@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, watch, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, watch, onMounted, onUnmounted, ref, shallowReactive } from 'vue'
+import { PanelRight } from 'lucide-vue-next'
+import LibraryOutline from './LibraryOutline.vue'
 import { Trash2, History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, FolderPlus, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { buildTree as categoryTree, categoryPath, includesCategory, type Branch as Category } from '../lib/catalog'
 import NotePreview from './NotePreview.vue'
@@ -438,7 +440,9 @@ async function load(latest?: string, discard?: DraftTab) {
 type Existing = { title: string, body: string, revision: string, source: string }
 type DraftTab = { external?: boolean, initial?: Existing, id: number, path: string, folder: string, title: string, dirty: boolean }
 const drafts = ref<DraftTab[]>([])
-const editors = new Map<number, InstanceType<typeof DraftEditor>>()
+const editors = shallowReactive(new Map<number, InstanceType<typeof DraftEditor>>())
+const currentEditor = computed(() => editors.get(draftFor(selected.value)?.id ?? -1))
+const outline = ref(false)
 let nextDraft = 0
 function draftFor(path: string) {
   return drafts.value.find(d => d.path === path)
@@ -1084,6 +1088,7 @@ onUnmounted(() => {
       <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
       <strong>{{ admin ? '知识库' : '创作中心' }}</strong>
       <button title="刷新文件" :disabled="busy" @click="load()"><RefreshCw /></button>
+      <button v-if="!focus" title="文章大纲" aria-label="文章大纲" :aria-pressed="outline" @click="outline = !outline"><PanelRight /></button>
       <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
       <div v-if="picked.size" class="clip selection">
         <span>已选 {{ picked.size }} 项</span>
@@ -1345,6 +1350,11 @@ onUnmounted(() => {
       </article>
       <article v-else-if="!draftFor(selected)"><p>{{ busy ? '正在读取…' : failed ? '读取失败，请刷新重试' : '从列表选择文章开始阅读' }}</p></article>
       </div>
+      <LibraryOutline v-if="outline && !focus" :key="selected"
+        :body="currentEditor?.body ?? active?.body ?? ''"
+        :host="currentEditor ? (currentEditor.reading ? currentEditor.preview : undefined) : reader"
+        :line="currentEditor?.textField?.line ?? 0"
+        @jump="currentEditor?.textField?.jump($event)" @close="outline = false" />
     </div>
   </div>
 </template>
@@ -1482,8 +1492,8 @@ b { font-weight: 500; }
 .tabs svg { width: 14px; height: 14px; }
 article { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .marked { width: 14px; height: 14px; color: var(--accent); fill: currentColor; vertical-align: -2px; margin-right: 5px; }
-aside { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-aside button { flex: none; font-size: 13px; }
+article aside { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+article aside button { flex: none; font-size: 13px; }
 article > div { max-width: 820px; margin: auto; padding: 5% 6%; }
 h1 { font: 700 30px/1.45 var(--serif); margin: 14px 0 28px; }
 pre { white-space: pre-wrap; font: 16px/1.95 var(--sans); }
