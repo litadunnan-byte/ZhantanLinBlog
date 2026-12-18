@@ -90,6 +90,10 @@ svg {
   outline-offset: 4px;
 }
 
+[data-pointer-focus]:focus-visible {
+  outline: none;
+}
+
 .shell {
   width: min(1080px, calc(100% - 64px));
   margin-inline: auto;

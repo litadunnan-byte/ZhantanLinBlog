@@ -1,6 +1,16 @@
 import { createApp } from 'vue'
 import './styles.css'
 
+// 鼠标点击后，普通按键也可能让浏览器重新匹配 :focus-visible。
+// 只标记被点击的控件，焦点移走后恢复键盘导航提示。
+document.addEventListener('click', event => {
+  const control = document.activeElement
+  if (!event.detail || !(event.target instanceof Node) || !control?.contains(event.target)) return
+  if (control.hasAttribute('data-pointer-focus') || !control.matches('button, a[href], summary, [role="button"]')) return
+  control.setAttribute('data-pointer-focus', '')
+  control.addEventListener('blur', () => control.removeAttribute('data-pointer-focus'), { once: true })
+}, true)
+
 async function mount() {
   const path = location.pathname
   if (path === '/' || path === '/index.html') {

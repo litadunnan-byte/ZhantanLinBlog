@@ -8,6 +8,7 @@ import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
 import { markdownKeys } from '../lib/markdownKeys'
 import { deletePair, pairHandler } from '../lib/markdownPairs'
+import { documentSearch, markdownShortcuts } from '../lib/markdownShortcuts'
 
 const props = defineProps<{ modelValue: string, readonly: boolean, position?: number }>()
 const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value: number] }>()
@@ -95,7 +96,8 @@ const styles: Record<string, string> = {
 function decorate(view: EditorView) {
   const { state, viewport } = view
   const ranges: Range<Decoration>[] = []
-  const selected = (from: number, to: number, adjacent = false) => view.hasFocus &&
+  const focused = view.hasFocus || view.dom.querySelector('.cm-search :focus') !== null
+  const selected = (from: number, to: number, adjacent = false) => focused &&
     state.selection.ranges.some(r => r.empty
       ? (adjacent ? r.head > from : r.head >= from) && r.head <= to
       : r.from < to && r.to > from)
@@ -220,8 +222,8 @@ onMounted(() => {
     extensions: [
       markdown({ extensions: GFM, addKeymap: false }), history(),
       codeFolding({ placeholderDOM: () => document.createElement('span') }),
-      pairHandler,
-      keymap.of([{ key: 'Backspace', run: deletePair }, ...markdownKeys, ...historyKeymap, ...defaultKeymap]),
+      pairHandler, documentSearch,
+      keymap.of([{ key: 'Backspace', run: deletePair }, ...markdownShortcuts, ...markdownKeys, ...historyKeymap, ...defaultKeymap]),
       live, EditorView.lineWrapping, placeholder('开始写作…'),
       lock.of(EditorState.readOnly.of(props.readonly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 正文', spellcheck: 'false' }),
@@ -262,6 +264,14 @@ onBeforeUnmount(() => editor?.destroy())
 <style scoped>
 .live { flex: 1; min-height: 0; min-width: 0; margin-left: -20px; }
 .live :deep(.cm-editor) { height: 100%; outline: none; }
+.live :deep(.cm-panels) { background: var(--surface); color: var(--ink); border-color: var(--line); margin-left: 20px; }
+.live :deep(.cm-panel.cm-search) { padding: 6px 30px 6px 8px; font: 13px/2 var(--sans); }
+.live :deep(.cm-search .cm-textfield) { width: min(180px, 95%); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; color: inherit; background: var(--bg); }
+.live :deep(.cm-search .cm-button) { background: transparent; border: none; color: var(--accent); padding: 4px 6px; cursor: pointer; border-radius: 4px; }
+.live :deep(.cm-search .cm-button:hover) { background: var(--accent-soft); }
+.live :deep(.cm-search label) { white-space: nowrap; }
+.live :deep(.cm-search input[type=checkbox]) { accent-color: var(--accent); }
+.live :deep(.cm-search button[name=close]) { color: inherit; cursor: pointer; }
 .live :deep(.cm-scroller) { overflow: auto; font: 17px/1.95 var(--sans); }
 .live :deep(.cm-content) { padding: 0 0 12vh 20px; caret-color: var(--accent); }
 .live :deep(.cm-line) { padding: 0; }
