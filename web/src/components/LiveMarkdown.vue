@@ -64,6 +64,19 @@ function decorate(view: EditorView) {
           : node.parent?.parent?.name === 'BulletList' ? '•' : ''
         if (here || !symbol) mark(from, to, 'syntax')
         else ranges.push(Decoration.replace({ widget: new Marker(symbol) }).range(from, to))
+      } else if (name === 'Link' && node.getChildren('LinkMark').length === 2 && !node.getChild('LinkLabel')) {
+        const wiki = from > 0 && state.sliceDoc(from - 1, from) === '[' && state.sliceDoc(to, to + 1) === ']'
+        const start = wiki ? from - 1 : from
+        const end = wiki ? to + 1 : to
+        const active = selected(start, end)
+        const text = state.sliceDoc(from + 1, to - 1)
+        const alias = wiki && !active && !text.endsWith('|') ? text.lastIndexOf('|') + 1 : 0
+        conceal(start, from + 1 + alias, active)
+        conceal(to - 1, end, active)
+        if (text) ranges.push(Decoration.mark({
+          class: wiki ? 'md-link' : 'md-reference',
+          attributes: wiki ? { 'data-note-target': text, title: text.split('|')[0] } : {},
+        }).range(from + 1 + alias, to - 1))
       } else if (styles[name]) {
         mark(from, to, styles[name])
         const active = selected(from, to)
@@ -111,7 +124,13 @@ onMounted(() => {
           line.value = update.state.doc.lineAt(update.state.selection.main.head).number - 1
         if (update.docChanged) emit('update:modelValue', update.state.doc.toString())
       }),
-      EditorView.domEventHandlers({ scroll: (_, view) => {
+      EditorView.domEventHandlers({
+        mousedown: event => {
+          if (event.button !== 0 || !(event.target as Element).closest('[data-note-target]')) return false
+          event.preventDefault()
+          return true
+        },
+        scroll: (_, view) => {
         const top = view.scrollDOM.scrollTop
         emit('position', top)
         const block = view.lineBlockAtHeight(top + 10)
@@ -141,6 +160,8 @@ onBeforeUnmount(() => editor?.destroy())
 .live :deep(.md-italic) { font-style: italic; }
 .live :deep(.md-strike) { text-decoration: line-through; }
 .live :deep(.md-link) { color: var(--accent); text-decoration: underline; }
+.live :deep(.md-reference) { color: var(--accent); }
+.live :deep([data-note-target]) { cursor: pointer; }
 .live :deep(.md-code) { font: .92em var(--mono); background: var(--surface); }
 .live :deep(.md-syntax) { color: var(--muted); font-weight: 400; }
 .live :deep(.md-marker) { color: var(--accent); }

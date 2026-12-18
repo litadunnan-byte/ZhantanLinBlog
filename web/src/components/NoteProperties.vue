@@ -7,7 +7,7 @@ const props = defineProps<{
   editable: boolean
 }>()
 defineEmits<{ edit: [] }>()
-const raw = ref(false)
+const raw = defineModel<boolean>('raw', { required: true })
 const yaml = ref('')
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 function formatModified(value: number) {
@@ -30,7 +30,7 @@ watch([raw, () => props.note?.source, () => props.note?.modifiedAt], async ([sho
   } catch {
     if (!request.signal.aborted) yaml.value = '读取失败，请重新打开 YAML 视图'
   }
-})
+}, { immediate: true })
 </script>
 
 <template>

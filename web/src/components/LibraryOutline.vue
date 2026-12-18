@@ -6,7 +6,7 @@ import { ArrowUp, ChevronRight, X } from 'lucide-vue-next'
 const props = defineProps<{ body: string, host?: HTMLElement, line: number }>()
 const emit = defineEmits<{ jump: [line: number], close: [] }>()
 const parser = new MarkdownIt()
-const panel = defineModel<'outline' | 'properties'>('panel', { required: true })
+const panel = defineModel<'outline' | 'properties' | 'links'>('panel', { required: true })
 const folded = ref(new Set<number>())
 const width = ref(Number(localStorage.getItem('library.outline.width')) || 248)
 const headings = computed(() => {
@@ -74,16 +74,17 @@ function resize(event: PointerEvent) {
 </script>
 
 <template>
-  <aside class="library-outline" aria-label="大纲与属性" :style="{ width: width + 'px' }">
+  <aside class="library-outline" aria-label="笔记辅助面板" :style="{ width: width + 'px' }">
     <div class="grip" @pointerdown="($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
       @pointermove="resize" @lostpointercapture="saveWidth()" />
     <div class="tools">
       <button :aria-pressed="panel === 'outline'" @click="panel = 'outline'">大纲</button>
       <button :aria-pressed="panel === 'properties'" @click="panel = 'properties'">属性</button>
+      <button :aria-pressed="panel === 'links'" @click="panel = 'links'">反向引用</button>
       <button v-if="panel === 'outline'" title="返回顶部" @click="go(-1)"><ArrowUp /></button>
       <button title="关闭侧栏" @click="emit('close')"><X /></button>
     </div>
-    <slot v-if="panel === 'properties'" />
+    <slot v-if="panel !== 'outline'" />
     <div v-show="panel === 'outline'" class="tree">
       <p v-if="!rows.length">正文暂无标题</p>
       <div v-for="row in rows" :key="row.i" :style="{ paddingLeft: row.depth * 14 + 'px' }">
@@ -99,8 +100,9 @@ function resize(event: PointerEvent) {
 .library-outline { position: relative; flex: none; display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--line); max-width: min(85vw, calc(100vw - 930px)); font-size: 14px; }
 .grip { position: absolute; inset: 0 auto 0 -4px; width: 8px; cursor: col-resize; touch-action: none; }
 .tools, .tree > div { display: flex; align-items: center; }
-.tools { padding: 8px 12px; border-bottom: 1px solid var(--line); }
-.tools button:nth-child(2) { margin-right: auto; }
+.tools { padding: 8px 6px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.tools button { padding: 5px 3px; white-space: nowrap; }
+.tools button:nth-child(3) { margin-right: auto; }
 .tools [aria-pressed=true] { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .tree { overflow: auto; padding: 10px; }
 .tree > div { box-sizing: border-box; width: 100%; }

@@ -3,6 +3,7 @@ import { computed, nextTick, watch, onMounted, onUnmounted, ref, shallowReactive
 import { PanelRight } from 'lucide-vue-next'
 import LibraryOutline from './LibraryOutline.vue'
 import NoteProperties from './NoteProperties.vue'
+import { indexBacklinks, noteResolver } from '../lib/backlinks'
 import { Trash2, History, Star, ChevronRight, FileText, CircleUserRound, X, PanelLeft, List, RefreshCw, ArrowLeft, LogOut, Library, FolderPlus, Folder, Lock, Globe, Maximize2, Minimize2, PenLine, Settings } from 'lucide-vue-next'
 import { buildTree as categoryTree, categoryPath, includesCategory, type Branch as Category } from '../lib/catalog'
 import NotePreview from './NotePreview.vue'
@@ -61,6 +62,7 @@ const highlightFile = computed(() => fileFocus.value && showFiles.value && !!sel
 const nav = ref(!matchMedia('(max-width: 900px)').matches)
 const list = ref(true)
 const focus = ref(false)
+const outline = ref(false)
 const filters = [
   { key: '', name: '全部文章', icon: Library },
   { key: 'recent', name: '最近打开', icon: History },
@@ -230,7 +232,57 @@ const reader = ref<HTMLElement>()
 const strip = ref<HTMLElement>()
 const positions = new Map<string, number>()
 const storageKey = props.admin ? 'library.tabs.v1' : 'library.tabs.v1.' + props.accountId
+const layoutKey = storageKey + '.layout'
+function restoreLayout() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(layoutKey) ?? 'null')
+    if (!saved) return false
+    if (typeof saved.nav === 'boolean') nav.value = saved.nav
+    if (typeof saved.list === 'boolean') list.value = saved.list
+    if (typeof saved.outline === 'boolean') outline.value = saved.outline
+    if (typeof saved.focus === 'boolean') focus.value = saved.focus
+    return true
+  } catch {
+    return false
+  }
+}
+const hasLayout = restoreLayout()
+watch([nav, list, outline, focus], ([nav, list, outline, focus]) => {
+  try {
+    localStorage.setItem(layoutKey, JSON.stringify({ nav, list, outline, focus }))
+  } catch {
+    // 本地存储不可用时，仍允许在当前页面切换侧栏。
+  }
+}, { flush: 'sync' })
 let ids = new Map<string, string>()
+type Panel = 'outline' | 'properties' | 'links'
+const panels = shallowReactive(new Map<string, Panel>())
+const yamlViews = shallowReactive(new Set<string>())
+const showYaml = computed({
+  get: () => yamlViews.has(selected.value),
+  set(value: boolean) {
+    if (value) yamlViews.add(selected.value)
+    else yamlViews.delete(selected.value)
+    save()
+  },
+})
+const panel = computed<Panel>({
+  get: () => panels.get(selected.value) ?? 'outline',
+  set(value) {
+    if (value === 'outline') panels.delete(selected.value)
+    else panels.set(selected.value, value)
+    save()
+  },
+})
+function movePanel(from: string, to: string) {
+  if (from === to) return
+  if (yamlViews.delete(from)) yamlViews.add(to)
+  const value = panels.get(from)
+  if (value) {
+    panels.delete(from)
+    panels.set(to, value)
+  }
+}
 let initialized = false
 let timer: number | undefined
 
@@ -255,6 +307,16 @@ function restore() {
       }
     }
     const paths = new Map(Array.from(ids, ([path, id]) => [id, path]))
+    if (Array.isArray(saved.yamlViews)) {
+      for (const id of saved.yamlViews) {
+        const path = paths.get(id)
+        if (path) yamlViews.add(path)
+      }
+    }
+    for (const [id, value] of Object.entries(saved.panels ?? {})) {
+      const path = paths.get(id)
+      if (path && (value === 'properties' || value === 'links')) panels.set(path, value)
+    }
     if (!folder.value && filters.some(f => f.key === saved.scope)) scope.value = saved.scope
     for (const item of saved.tabs) {
       const path = paths.get(item?.id)
@@ -280,6 +342,8 @@ function save() {
       expanded: [...unfolded.value].map(path => folderIds.get(path)),
       folder: folderIds.get(folder.value),
       current: ids.get(selected.value),
+      yamlViews: [...yamlViews].map(path => ids.get(path)).filter(Boolean),
+      panels: Object.fromEntries([...panels].filter(([path]) => ids.has(path)).map(([path, value]) => [ids.get(path), value])),
       tabs: tabs.value.filter(path => ids.has(path)).map(path => ({ id: ids.get(path), y: positions.get(path) ?? 0 })),
     }))
   } catch {
@@ -417,7 +481,7 @@ async function load(latest?: string, discard?: DraftTab) {
       if (!restore() && incoming[0]) {
         selected.value = incoming[0].source
         tabs.value = [selected.value]
-      } else if (selected.value && matchMedia('(max-width: 700px)').matches) {
+      } else if (!hasLayout && selected.value && matchMedia('(max-width: 700px)').matches) {
         list.value = false
       }
       initialized = true
@@ -443,11 +507,18 @@ type DraftTab = { external?: boolean, initial?: Existing, id: number, path: stri
 const drafts = ref<DraftTab[]>([])
 const editors = shallowReactive(new Map<number, InstanceType<typeof DraftEditor>>())
 const currentEditor = computed(() => editors.get(draftFor(selected.value)?.id ?? -1))
-const outline = ref(false)
-const panel = ref<'outline' | 'properties'>('outline')
-watch(() => outline.value && !focus.value, visible => {
-  if (visible) panel.value = 'outline'
-})
+const backlinks = computed(() => indexBacklinks(notes.value))
+const resolveNote = computed(() => noteResolver(notes.value))
+function followReference(event: MouseEvent) {
+  const target = (event.target as Element).closest<HTMLElement>('[data-note-target]')?.dataset.noteTarget
+  if (!target) return
+  const path = resolveNote.value(target)
+  const note = path && bySource.value.get(path)
+  if (note) return open(note)
+  clearTimeout(noticeTimer)
+  pathNotice.value = '未找到唯一匹配的笔记，请检查名称或使用完整相对路径。'
+  noticeTimer = window.setTimeout(() => { pathNotice.value = '' }, 4000)
+}
 let nextDraft = 0
 function draftFor(path: string) {
   return drafts.value.find(d => d.path === path)
@@ -506,6 +577,7 @@ async function savedDraft(draft: DraftTab, source: string, title: string, body: 
   if (index < 0) notes.value.unshift(note)
   else notes.value[index] = { ...notes.value[index], title, body, modifiedAt }
   if (previous !== source) {
+    movePanel(previous, source)
     draft.path = source
     tabs.value = tabs.value.map(path => path === previous ? source : path)
     if (selected.value === previous) selected.value = source
@@ -1028,6 +1100,7 @@ async function rename(paths = [oldPath.value]) {
       }
       drafts.value = []
       tabs.value = tabs.value.map(remap)
+      for (const path of new Set([...panels.keys(), ...yamlViews])) movePanel(path, remap(path))
       selected.value = remap(selected.value)
       folder.value = remap(folder.value)
       unfolded.value = new Set([...unfolded.value].map(remap))
@@ -1093,7 +1166,7 @@ onUnmounted(() => {
       <button title="文章列表" :aria-pressed="list && !focus" @click="list = focus || !list; focus = false"><List /></button>
       <strong>{{ admin ? '知识库' : '创作中心' }}</strong>
       <button title="刷新文件" :disabled="busy" @click="load()"><RefreshCw /></button>
-      <button v-if="!focus" title="大纲与属性" aria-label="大纲与属性" :aria-pressed="outline" @click="outline = !outline"><PanelRight /></button>
+      <button v-if="!focus" title="大纲、属性与反向引用" aria-label="大纲、属性与反向引用" :aria-pressed="outline" @click="outline = !outline"><PanelRight /></button>
       <button title="专注阅读" :aria-pressed="focus" @click="focus = !focus"><Minimize2 v-if="focus" /><Maximize2 v-else /></button>
       <div v-if="picked.size" class="clip selection">
         <span>已选 {{ picked.size }} 项</span>
@@ -1321,7 +1394,7 @@ onUnmounted(() => {
         </button>
         <p v-if="!busy && !results.length">{{ failed ? '读取失败' : query ? '没有匹配的文章' : scope === 'favorites' ? '点击正文上方的星标即可收藏' : scope === 'recent' ? '暂无打开记录' : '暂无文章' }}</p>
       </section>
-      <div class="reading">
+      <div class="reading" @click="followReference">
         <div v-if="tabs.length && (!failed || drafts.length)" ref="strip" class="tabs" aria-label="已打开的文章">
           <div v-for="path in tabs" :key="path" :aria-current="selected === path">
             <button :title="path" @click="selectTab(path)">{{ draftFor(path)?.dirty ? '• ' : '' }}{{ (draftFor(path)?.title ?? bySource.get(path)?.title) }}</button>
@@ -1361,7 +1434,15 @@ onUnmounted(() => {
         :host="currentEditor ? (currentEditor.reading ? currentEditor.preview : undefined) : reader"
         :line="currentEditor?.textField?.line ?? 0"
         @jump="currentEditor?.textField?.jump($event)" @close="outline = false">
-        <NoteProperties v-if="active || currentEditor" :note="active" :title="currentEditor?.title ?? active?.title ?? ''"
+        <div v-if="panel === 'links'" class="backlinks">
+          <p v-if="!active">{{ currentEditor ? '首次保存后可查看引用' : '请选择笔记' }}</p>
+          <p v-else-if="!backlinks.has(selected)">暂无其他笔记引用此文</p>
+          <button v-for="item in backlinks.get(selected)" :key="item.source" @click="open(item)">
+            {{ item.title }}<small>{{ item.source }}</small>
+          </button>
+        </div>
+        <NoteProperties v-else-if="active || currentEditor" :note="active" :title="currentEditor?.title ?? active?.title ?? ''"
+          v-model:raw="showYaml"
           :editable="!!currentEditor && active?.visibility === 'PRIVATE'" @edit="editFacets(selected)" />
         <p v-else>请选择笔记</p>
       </LibraryOutline>
@@ -1495,6 +1576,9 @@ section button { display: grid; gap: 4px; padding: 12px; }
 b { font-weight: 500; }
 [aria-pressed=true], [aria-current=true] { background: var(--accent-soft); color: var(--accent); }
 .reading { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.backlinks { overflow: auto; padding: 10px; }
+.backlinks button { width: 100%; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.backlinks small { font-size: 12px; }
 .tabs { display: flex; overflow-x: auto; flex: none; border-bottom: 1px solid var(--line); }
 .tabs > div { display: flex; flex: none; align-items: center; border-right: 1px solid var(--line); }
 .tabs [aria-current=true] { box-shadow: inset 0 -2px var(--accent); }
