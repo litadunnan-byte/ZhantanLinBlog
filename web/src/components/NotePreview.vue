@@ -5,9 +5,44 @@ import tasks from 'markdown-it-task-lists'
 import DOMPurify from 'dompurify'
 import '../reader.css'
 
-const props = defineProps<{ body: string }>()
+const props = defineProps<{ body: string, editable?: boolean }>()
+const emit = defineEmits<{ task: [line: number] }>()
 const host = ref<HTMLElement>()
 const renderer = new MarkdownIt({ html: false, linkify: false }).use(tasks)
+renderer.renderer.rules.list_item_open = (tokens, i, options, _, self) => {
+  const token = tokens[i]
+  if (token.map) token.attrSet('data-line', String(token.map[0]))
+  return self.renderToken(tokens, i, options)
+}
+const collapsed = new Set<number>()
+function prepareLists(fragment: DocumentFragment) {
+  for (const item of fragment.querySelectorAll<HTMLElement>('li[data-line]')) {
+    const index = Number(item.dataset.line)
+    const box = item.querySelector<HTMLInputElement>(':scope > input.task-list-item-checkbox, :scope > p > input.task-list-item-checkbox')
+    if (box && props.editable) {
+      box.disabled = false
+      box.setAttribute('aria-label', '切换任务完成状态')
+      box.onchange = () => emit('task', index)
+    }
+    const children = item.querySelectorAll<HTMLElement>(':scope > ul, :scope > ol')
+    if (!children.length) continue
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'list-fold'
+    function render() {
+      const folded = collapsed.has(index)
+      button.setAttribute('aria-expanded', String(!folded))
+      button.setAttribute('aria-label', folded ? '展开子列表' : '收起子列表')
+      children.forEach(child => { child.hidden = folded })
+    }
+    button.onclick = () => {
+      if (!collapsed.delete(index)) collapsed.add(index)
+      render()
+    }
+    render()
+    item.prepend(button)
+  }
+}
 function renderReferences(fragment: DocumentFragment) {
   const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT)
   const texts: Text[] = []
@@ -41,6 +76,7 @@ watch([host, () => props.body], ([element, body]) => {
   const fragment = DOMPurify.sanitize(renderer.render(body), { RETURN_DOM_FRAGMENT: true })
   if (fragment) {
     renderReferences(fragment)
+    prepareLists(fragment)
     element.replaceChildren(fragment)
   }
 }, { flush: 'post' })
@@ -49,6 +85,15 @@ watch([host, () => props.body], ([element, body]) => {
 <template><div ref="host" class="prose" /></template>
 
 <style scoped>
+.prose :deep(li) { position: relative; }
+.prose :deep(li::marker) { color: var(--muted); }
+.prose :deep(ul > li.task-list-item) { list-style: none; }
+.prose :deep(.task-list-item-checkbox) { accent-color: var(--accent); margin: 0; }
+.prose :deep(.task-list-item-checkbox:enabled) { cursor: pointer; }
+.prose :deep(.list-fold) { position: absolute; left: -40px; top: 0; width: 18px; height: 1.95em; font-size: inherit; border: 0; padding: 0; background: none; color: var(--muted); opacity: 0; cursor: pointer; }
+.prose :deep(li:hover:not(:has(ul:hover, ol:hover)) > .list-fold), .prose :deep(.list-fold:focus-visible) { opacity: 1; }
+.prose :deep(.list-fold::before) { content: ''; display: inline-block; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.prose :deep(.list-fold[aria-expanded=true]::before) { transform: translateY(-2px) rotate(45deg); }
 .prose :deep(.note-reference) { color: var(--accent); }
 .prose :deep(button.note-reference) { font: inherit; border: 0; padding: 0; background: none; text-decoration: underline; cursor: pointer; }
 </style>

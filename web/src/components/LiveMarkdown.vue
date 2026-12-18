@@ -3,9 +3,10 @@ import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { Compartment, EditorState, StateEffect, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
-import { syntaxTree } from '@codemirror/language'
+import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
+import { markdownKeys } from '../lib/markdownKeys'
 
 const props = defineProps<{ modelValue: string, readonly: boolean, position?: number }>()
 const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value: number] }>()
@@ -19,7 +20,58 @@ function jump(index: number) {
   editor.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'start', yMargin: 6 }) })
   editor.focus()
 }
-defineExpose({ focus: () => editor?.focus(), line, jump })
+function toggleTask(index: number) {
+  if (!editor || editor.state.readOnly || index >= editor.state.doc.lines) return
+  const row = editor.state.doc.line(index + 1)
+  const offset = row.text.search(/\[[ xX]\]/)
+  const start = row.from + offset
+  if (offset < 0 || syntaxTree(editor.state).resolveInner(start, 1).name !== 'TaskMarker') return
+  editor.dispatch({
+    changes: { from: start + 1, to: start + 2, insert: row.text[offset + 1] === ' ' ? 'x' : ' ' },
+    userEvent: 'input.task',
+  })
+}
+defineExpose({ focus: () => editor?.focus(), line, jump, toggleTask })
+
+class TaskBox extends WidgetType {
+  constructor(readonly index: number, readonly checked: boolean) { super() }
+  eq(other: TaskBox) { return other.index === this.index && other.checked === this.checked }
+  toDOM(view: EditorView) {
+    const input = document.createElement('input')
+    input.type = 'checkbox'
+    input.className = 'md-task'
+    input.checked = this.checked
+    input.setAttribute('aria-label', '切换任务完成状态')
+    input.onmousedown = event => event.preventDefault()
+    input.onchange = () => {
+      toggleTask(this.index)
+      view.focus()
+    }
+    return input
+  }
+}
+
+class ListFold extends WidgetType {
+  constructor(readonly from: number, readonly to: number, readonly folded: boolean) { super() }
+  eq(other: ListFold) { return other.from === this.from && other.to === this.to && other.folded === this.folded }
+  toDOM(view: EditorView) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'md-fold'
+    button.setAttribute('aria-label', this.folded ? '展开子列表' : '收起子列表')
+    button.setAttribute('aria-expanded', String(!this.folded))
+    button.onmousedown = event => event.preventDefault()
+    button.onclick = () => {
+      const { from, to } = this
+      const head = view.state.selection.main.head
+      view.dispatch({
+        effects: (this.folded ? unfoldEffect : foldEffect).of({ from, to }),
+        selection: !this.folded && head > from && head <= to ? { anchor: from } : undefined,
+      })
+    }
+    return button
+  }
+}
 
 class Marker extends WidgetType {
   constructor(readonly text: string, readonly source: string) { super() }
@@ -29,7 +81,7 @@ class Marker extends WidgetType {
     const icon = document.createElement('span')
     icon.textContent = this.text
     span.append(icon)
-    span.className = 'md-marker'
+    span.className = this.text === '•' ? 'md-marker md-bullet' : 'md-marker'
     span.dataset.source = this.source
     return span
   }
@@ -67,9 +119,23 @@ function decorate(view: EditorView) {
         ranges.push(Decoration.line({ class: 'md-heading md-h' + name.slice(-1) }).range(line.from))
       } else if (name === 'HeaderMark') {
         conceal(from, to + (state.sliceDoc(to, to + 1) === ' ' ? 1 : 0), here)
-      } else if (name === 'ListMark' || name === 'QuoteMark' || name === 'TaskMarker') {
-        const symbol = name === 'TaskMarker' ? (state.sliceDoc(from, to) === '[ ]' ? '☐' : '☑')
-          : name === 'QuoteMark' ? '┃'
+      } else if (name === 'ListItem' && to > line.to &&
+          (node.getChild('BulletList') || node.getChild('OrderedList'))) {
+        let folded = false
+        foldedRanges(state).between(line.to, line.to, start => { if (start === line.to) folded = true })
+        ranges.push(Decoration.widget({ widget: new ListFold(line.to, to, folded), side: -1 }).range(from))
+      } else if (name === 'TaskMarker') {
+        if (selected(from, to)) mark(from, to, 'syntax')
+        else ranges.push(Decoration.replace({
+          widget: new TaskBox(line.number - 1, state.sliceDoc(from, to) !== '[ ]'),
+        }).range(from, to))
+      } else if (name === 'ListMark' || name === 'QuoteMark') {
+        const task = node.nextSibling?.name === 'Task' ? node.nextSibling.getChild('TaskMarker') : null
+        if (task && node.parent?.parent?.name === 'BulletList') {
+          conceal(from, task.from, selected(from, task.to))
+          return
+        }
+        const symbol = name === 'QuoteMark' ? '┃'
           : node.parent?.parent?.name === 'BulletList' ? '•' : ''
         if (here || !symbol) mark(from, to, 'syntax')
         else ranges.push(Decoration.replace({ widget: new Marker(symbol, state.sliceDoc(from, to)) }).range(from, to))
@@ -125,6 +191,7 @@ const live = ViewPlugin.fromClass(class {
     }
     if (update.focusChanged && !update.view.hasFocus) this.composing = false
     if (update.docChanged || update.selectionSet || update.focusChanged || update.viewportChanged ||
+        foldedRanges(update.startState) !== foldedRanges(update.state) ||
         update.transactions.some(tr => tr.effects.some(effect => effect.is(refreshPreview))) ||
         syntaxTree(update.startState) !== syntaxTree(update.state)) this.decorations = decorate(update.view)
   }
@@ -150,7 +217,9 @@ onMounted(() => {
     parent: host.value,
     doc: props.modelValue,
     extensions: [
-      markdown({ extensions: GFM }), history(), keymap.of([...historyKeymap, ...defaultKeymap]),
+      markdown({ extensions: GFM, addKeymap: false }), history(),
+      codeFolding({ placeholderDOM: () => document.createElement('span') }),
+      keymap.of([...markdownKeys, ...historyKeymap, ...defaultKeymap]),
       live, EditorView.lineWrapping, placeholder('开始写作…'),
       lock.of(EditorState.readOnly.of(props.readonly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 正文', spellcheck: 'false' }),
@@ -189,10 +258,10 @@ onBeforeUnmount(() => editor?.destroy())
 <template><div ref="host" class="live" /></template>
 
 <style scoped>
-.live { flex: 1; min-height: 0; min-width: 0; }
+.live { flex: 1; min-height: 0; min-width: 0; margin-left: -20px; }
 .live :deep(.cm-editor) { height: 100%; outline: none; }
 .live :deep(.cm-scroller) { overflow: auto; font: 17px/1.95 var(--sans); }
-.live :deep(.cm-content) { padding: 0 0 12vh; caret-color: var(--accent); }
+.live :deep(.cm-content) { padding: 0 0 12vh 20px; caret-color: var(--accent); }
 .live :deep(.cm-line) { padding: 0; }
 .live :deep(.md-heading) { font-weight: 700; font-size: 1.1em; line-height: 1.55; padding: .4em 0; }
 .live :deep(.md-h1) { font-size: 1.75em; }
@@ -207,6 +276,12 @@ onBeforeUnmount(() => editor?.destroy())
 .live :deep(.md-code) { font: .92em var(--mono); background: var(--surface); }
 .live :deep(.md-syntax) { color: var(--muted); font-weight: 400; }
 .live :deep(.md-marker) { color: var(--accent); display: inline-block; position: relative; font-weight: 400; }
+.live :deep(.md-bullet) { color: var(--muted); }
+.live :deep(.md-task) { cursor: pointer; accent-color: var(--accent); margin: 0; vertical-align: middle; width: 1em; height: 1em; }
+.live :deep(.md-fold) { position: relative; width: 18px; margin-left: -18px; height: 1em; padding: 0; border: 0; background: none; color: var(--muted); opacity: 0; cursor: pointer; }
+.live :deep(.cm-line:hover .md-fold), .live :deep(.md-fold:focus-visible) { opacity: 1; }
+.live :deep(.md-fold::before) { content: ''; display: inline-block; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.live :deep(.md-fold[aria-expanded=true]::before) { transform: translateY(-2px) rotate(45deg); }
 .live :deep(.md-marker::before) { content: attr(data-source); visibility: hidden; white-space: pre; }
 .live :deep(.md-marker > span) { position: absolute; inset: 0; text-align: center; }
 </style>

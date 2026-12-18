@@ -161,7 +161,7 @@ onUnmounted(() => {
     </p>
     <div v-show="reading" ref="preview" class="page preview">
       <h1>{{ title || '未命名' }}</h1>
-      <NotePreview v-if="reading" :body="body" />
+      <NotePreview v-if="reading" :body="body" :editable="!leaving" @task="textField?.toggleTask($event)" />
     </div>
     <div v-show="!reading" class="page">
       <input ref="titleField" v-model="title" :readonly="leaving" placeholder="未命名" aria-label="笔记标题"
