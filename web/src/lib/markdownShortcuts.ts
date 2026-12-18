@@ -3,11 +3,11 @@ import { EditorSelection, EditorState, type StateCommand } from '@codemirror/sta
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import type { EditorView, KeyBinding } from '@codemirror/view'
 
-export function toggleEmphasis(marker: '*' | '**'): StateCommand {
+export function toggleEmphasis(marker: '*' | '**' | '~~' | '`'): StateCommand {
   return ({ state, dispatch }) => {
     if (state.readOnly) return false
     const size = marker.length
-    const type = size === 2 ? 'StrongEmphasis' : 'Emphasis'
+    const type = { '*': 'Emphasis', '**': 'StrongEmphasis', '~~': 'Strikethrough', '`': 'InlineCode' }[marker]
     const changes = state.changeByRange(range => {
       const { from, to, anchor, head } = range
       // 同时支持选中完整标记、选中内容，以及光标位于格式内部。
@@ -16,9 +16,10 @@ export function toggleEmphasis(marker: '*' | '**'): StateCommand {
       if (node.name === type && node.to >= to &&
           (state.selection.ranges.length === 1 || (node.from === from && node.to === to))) {
         const start = node.from, end = node.to
-        const adjust = (pos: number) => Math.max(start, Math.min(pos - size, end - 2 * size))
+        const width = node.firstChild?.name === 'CodeMark' ? node.firstChild.to - start : size
+        const adjust = (pos: number) => Math.max(start, Math.min(pos - width, end - 2 * width))
         return {
-          changes: [{ from: start, to: start + size }, { from: end - size, to: end }],
+          changes: [{ from: start, to: start + width }, { from: end - width, to: end }],
           range: EditorSelection.range(adjust(anchor), adjust(head)),
         }
       }

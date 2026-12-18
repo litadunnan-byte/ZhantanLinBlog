@@ -2,13 +2,15 @@
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { Compartment, EditorState, StateEffect, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view'
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, undo, redo, undoDepth, redoDepth } from '@codemirror/commands'
+import { Bold, Italic, Strikethrough, Code, Link2, List, ListOrdered, ListChecks, TextQuote, Undo2, Redo2 } from 'lucide-vue-next'
+import { formatBlock, insertLink } from '../lib/markdownBlocks'
 import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
 import { markdownKeys } from '../lib/markdownKeys'
 import { deletePair, pairHandler } from '../lib/markdownPairs'
-import { documentSearch, markdownShortcuts } from '../lib/markdownShortcuts'
+import { documentSearch, markdownShortcuts, toggleEmphasis } from '../lib/markdownShortcuts'
 
 const props = defineProps<{ modelValue: string, readonly: boolean, position?: number }>()
 const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value: number] }>()
@@ -16,6 +18,30 @@ const host = ref<HTMLElement>()
 const lock = new Compartment()
 let editor: EditorView | undefined
 const line = ref(0)
+const undoable = ref(false)
+const redoable = ref(false)
+const heading = ref(0)
+const tools = [
+  { label: '粗体', shortcut: 'Ctrl+B', icon: Bold, run: toggleEmphasis('**') },
+  { label: '斜体', shortcut: 'Ctrl+I', icon: Italic, run: toggleEmphasis('*') },
+  { label: '删除线', icon: Strikethrough, run: toggleEmphasis('~~') },
+  { label: '行内代码', icon: Code, run: toggleEmphasis('`') },
+  { label: '插入链接', icon: Link2, run: insertLink },
+  { label: '无序列表', icon: List, run: formatBlock('bullet') },
+  { label: '有序列表', icon: ListOrdered, run: formatBlock('ordered') },
+  { label: '任务列表', icon: ListChecks, run: formatBlock('task') },
+  { label: '引用', icon: TextQuote, run: formatBlock('quote') },
+  { label: '撤销', shortcut: 'Ctrl+Z', icon: Undo2, run: undo },
+  { label: '重做', shortcut: 'Ctrl+Y', icon: Redo2, run: redo },
+]
+function applyFormat(command: (view: EditorView) => boolean) {
+  if (!editor || props.readonly) return
+  command(editor)
+  editor.focus()
+}
+function headingLevel(text: string) {
+  return /^\s*(#{1,6})(?:\s|$)/.exec(text)?.[1].length ?? 0
+}
 function jump(index: number) {
   if (!editor) return
   const anchor = editor.state.doc.line(Math.min(index + 1, editor.state.doc.lines)).from
@@ -228,8 +254,13 @@ onMounted(() => {
       lock.of(EditorState.readOnly.of(props.readonly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 正文', spellcheck: 'false' }),
       EditorView.updateListener.of(update => {
-        if (update.selectionSet || update.docChanged)
-          line.value = update.state.doc.lineAt(update.state.selection.main.head).number - 1
+        if (update.selectionSet || update.docChanged) {
+          const row = update.state.doc.lineAt(update.state.selection.main.head)
+          line.value = row.number - 1
+          heading.value = headingLevel(row.text)
+          undoable.value = undoDepth(update.state) > 0
+          redoable.value = redoDepth(update.state) > 0
+        }
         if (update.docChanged) emit('update:modelValue', update.state.doc.toString())
       }),
       EditorView.domEventHandlers({
@@ -246,6 +277,7 @@ onMounted(() => {
       } }),
     ],
   })
+  heading.value = headingLevel(editor.state.doc.line(1).text)
   const position = props.position
   if (position) {
     // 等 CodeMirror 按实际字体测量行高后再恢复滚动位置。
@@ -259,9 +291,33 @@ watch(() => props.readonly, value => editor?.dispatch({ effects: lock.reconfigur
 onBeforeUnmount(() => editor?.destroy())
 </script>
 
-<template><div ref="host" class="live" /></template>
+<template>
+  <div class="format-bar" role="group" aria-label="正文格式">
+    <select :value="heading" aria-label="标题级别" :disabled="readonly"
+      @change="applyFormat(formatBlock(Number(($event.target as HTMLSelectElement).value)))">
+      <option value="0">正文</option>
+      <option v-for="n in 6" :key="n" :value="n">H{{ n }}</option>
+    </select>
+    <button v-for="tool in tools" :key="tool.label" type="button" :aria-label="tool.label"
+      :title="tool.shortcut ? tool.label + ' (' + tool.shortcut + ')' : tool.label"
+      :disabled="readonly || (tool.run === undo && !undoable) || (tool.run === redo && !redoable)"
+      @mousedown.prevent @click="applyFormat(tool.run)">
+      <component :is="tool.icon" :size="16" />
+    </button>
+  </div>
+  <div ref="host" class="live" />
+</template>
 
 <style scoped>
+.format-bar { container-type: inline-size; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin: -8px 0 14px; padding-bottom: 7px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.format-bar button, .format-bar select { padding: 7px; border: 0; background: transparent; color: inherit; border-radius: 5px; cursor: pointer; }
+.format-bar select { padding: 5px; font: inherit; color: var(--ink); background: var(--bg); }
+.format-bar button:hover:enabled, .format-bar select:hover { color: var(--accent); background: var(--accent-soft); }
+.format-bar button:disabled { opacity: .35; cursor: default; }
+.format-bar button[aria-label="撤销"] { margin-left: auto; }
+@container (max-width: 420px) {
+  .format-bar button { padding-inline: 4px; }
+}
 .live { flex: 1; min-height: 0; min-width: 0; margin-left: -20px; }
 .live :deep(.cm-editor) { height: 100%; outline: none; }
 .live :deep(.cm-panels) { background: var(--surface); color: var(--ink); border-color: var(--line); margin-left: 20px; }
