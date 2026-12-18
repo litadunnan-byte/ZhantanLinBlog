@@ -7,6 +7,7 @@ import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from 
 import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
 import { markdownKeys } from '../lib/markdownKeys'
+import { deletePair, pairHandler } from '../lib/markdownPairs'
 
 const props = defineProps<{ modelValue: string, readonly: boolean, position?: number }>()
 const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value: number] }>()
@@ -219,7 +220,8 @@ onMounted(() => {
     extensions: [
       markdown({ extensions: GFM, addKeymap: false }), history(),
       codeFolding({ placeholderDOM: () => document.createElement('span') }),
-      keymap.of([...markdownKeys, ...historyKeymap, ...defaultKeymap]),
+      pairHandler,
+      keymap.of([{ key: 'Backspace', run: deletePair }, ...markdownKeys, ...historyKeymap, ...defaultKeymap]),
       live, EditorView.lineWrapping, placeholder('开始写作…'),
       lock.of(EditorState.readOnly.of(props.readonly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 正文', spellcheck: 'false' }),
