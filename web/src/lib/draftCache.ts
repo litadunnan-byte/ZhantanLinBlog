@@ -4,6 +4,7 @@ export type LocalDraft = {
   folder: string
   title: string
   body: string
+  cover?: string
   modifiedAt?: number
   creationId?: string
   time: number

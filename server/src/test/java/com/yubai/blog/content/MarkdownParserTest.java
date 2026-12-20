@@ -11,6 +11,17 @@ class MarkdownParserTest {
     private final MarkdownParser parser = new MarkdownParser();
 
     @Test
+    void draftCoverNeverBecomesPublic() {
+        String url = "/api/library/images/7/" + java.util.UUID.randomUUID() + "/" + java.util.UUID.randomUUID() + ".png.webp";
+        String raw = "---\nvisibility: private\ntags: [abc]\n---\nbody";
+        String edited = MarkdownFacets.cover(raw, "\"" + url + "\"");
+        assertThat(parser.parse(edited, "a.md", LocalDate.now(), "a.md").post().cover()).isEqualTo(url);
+        assertThat(parser.parse(edited.replace("private", "public"), "a.md", LocalDate.now(), "a.md")
+                .post().cover()).isNull();
+        assertThat(MarkdownFacets.cover(edited, "")).isEqualTo(raw);
+    }
+
+    @Test
     void parsesPublicFrontMatter() {
         String raw = """
                 ---

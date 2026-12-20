@@ -658,6 +658,19 @@ class AccountIntegrationTest {
         String original = derived.substring(0, derived.lastIndexOf('.'));
         mvc.perform(get(original)).andExpect(status().isUnauthorized());
         mvc.perform(get(original).session(session)).andExpect(content().bytes(bytes.toByteArray()));
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var payload = new java.util.HashMap<String, String>();
+        payload.put("title", "Cover test");
+        payload.put("body", "![photo](" + derived + ")");
+        payload.put("cover", derived.replace("/images/" + id, "/images/" + (id + 1)));
+        mvc.perform(post("/api/library/drafts").session(session).header("X-Blog-Request","1")
+                .contentType("application/json").content(mapper.writeValueAsBytes(payload))).andExpect(status().isBadRequest());
+        payload.put("cover", derived);
+        mvc.perform(post("/api/library/drafts").session(session).header("X-Blog-Request","1")
+                .contentType("application/json").content(mapper.writeValueAsBytes(payload))).andExpect(status().isOk());
+        mvc.perform(post("/api/library/edit").session(session).header("X-Blog-Request","1")
+                .contentType("application/json").content("{\"source\":\"Cover test.md\"}"))
+                .andExpect(jsonPath("$.cover").value(derived));
         String gallery = "/api/library/images?accountId=";
         mvc.perform(get(gallery + id)).andExpect(status().isUnauthorized());
         mvc.perform(get(gallery + (id + 1)).session(session)).andExpect(status().isForbidden());

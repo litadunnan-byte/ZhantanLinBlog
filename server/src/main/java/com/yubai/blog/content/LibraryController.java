@@ -29,7 +29,7 @@ class LibraryController {
     }
 
     record Note(String source, String title, Visibility visibility, LocalDate updated, long modifiedAt,
-                String category, List<String> tags, String excerpt, String body) {}
+                String category, List<String> tags, String excerpt, String body, String cover) {}
 
     @GetMapping
     @Access(roles = AccountService.Role.ADMIN)
@@ -47,7 +47,7 @@ class LibraryController {
         return documents.stream()
                 .map(d -> new Note(d.post().source(), d.post().title(), d.post().visibility(),
                         d.updated(), d.modifiedAt().toEpochMilli(), d.post().category(), d.post().tags(),
-                        d.post().excerpt(), d.body()))
+                        d.post().excerpt(), d.body(), d.post().cover()))
                 .sorted(Comparator.comparing(Note::updated).reversed())
                 .toList();
     }

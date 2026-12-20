@@ -16,10 +16,18 @@ final class MarkdownFacets {
     private static final Pattern END = Pattern.compile("(?m)^---[ \\t]*$");
 
     static String update(String raw, String category, String tags) {
+        return replace(raw, java.util.Set.of("category", "tags"), "category: " + category + "\ntags: " + tags + "\n");
+    }
+
+    static String cover(String raw, String quoted) {
+        return replace(raw, java.util.Set.of("cover"), quoted.isEmpty() ? "" : "cover: " + quoted + "\n");
+    }
+
+    private static String replace(String raw, java.util.Set<String> keys, String replacement) {
         String bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
         String text = raw.substring(bom.length());
         String nl = text.contains("\r\n") ? "\r\n" : "\n";
-        String fields = "category: " + category + nl + "tags: " + tags + nl;
+        String fields = replacement.replace("\n", nl);
         if (!text.startsWith("---" + nl))
             return bom + "---" + nl + fields + "visibility: private" + nl + "---" + nl + text;
         int start = 3 + nl.length();
@@ -36,7 +44,7 @@ final class MarkdownFacets {
                 for (var pair : map.getValue()) {
                     if (!(pair.getKeyNode() instanceof ScalarNode key) || key.getStartMark().getColumn() != 0)
                         throw new ResponseStatusException(UNPROCESSABLE_ENTITY);
-                    if (!key.getValue().equals("category") && !key.getValue().equals("tags")) continue;
+                    if (!keys.contains(key.getValue())) continue;
                     var end = pair.getValueNode().getEndMark();
                     int limit = end.getLine() + (end.getColumn() == 0 ? 0 : 1);
                     if (limit <= key.getStartMark().getLine()) throw new ResponseStatusException(UNPROCESSABLE_ENTITY);

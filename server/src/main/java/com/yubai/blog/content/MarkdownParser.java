@@ -79,7 +79,9 @@ public class MarkdownParser {
         String author = text(meta.get("author"));
         String cover = text(meta.get("cover"));
         // 公开封面只允许使用独立公开目录中的文件名。
-        if (!cover.matches("(?i)[a-z0-9_-]+[.](png|jpe?g|webp|avif)")) {
+        var visibility = Visibility.parse(meta.get("visibility"));
+        if (!cover.matches("(?i)[a-z0-9_-]+[.](png|jpe?g|webp|avif)") &&
+                !(visibility == Visibility.PRIVATE && draftCover(cover))) {
             cover = null;
         }
         boolean featured = bool(meta.get("featured"));
@@ -96,7 +98,7 @@ public class MarkdownParser {
                 date,
                 category,
                 tags,
-                Visibility.parse(meta.get("visibility")),
+                visibility,
                 author.isBlank() ? null : author,
                 cover,
                 featured,
@@ -104,6 +106,11 @@ public class MarkdownParser {
                 source
         );
         return new MarkdownDocument(post, body, date(meta.get("updated"), date, source));
+    }
+
+    static boolean draftCover(String value) {
+        return value.matches("/api/library/images/[0-9]+/[a-f0-9-]{36}/[a-f0-9-]{36}([.](png|jpeg|gif|webp)){1,2}")
+                || value.matches("(?i)https?://[^\\s]+");
     }
 
     private String slug(Map<String, Object> meta, String stem) {

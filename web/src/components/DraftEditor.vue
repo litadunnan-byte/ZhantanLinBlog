@@ -5,13 +5,15 @@ import NotePreview from './NotePreview.vue'
 import type { DraftCache, LocalDraft } from '../lib/draftCache'
 import { Lock, Save, Star, BookOpen, PenLine, Settings } from 'lucide-vue-next'
 
-const props = defineProps<{ cache: DraftCache, recovered?: LocalDraft, modifiedAt?: number, folder: string, refreshing: boolean, external?: boolean, active: boolean, initial?: { title: string, source: string, body: string, revision: string, mediaId?: string }, favorite: boolean, saving: boolean, position?: number }>()
-const emit = defineEmits<{ facets: [], favorite: [], discard: [], position: [value: number], finish: [source: string], saved: [source: string, title: string, body: string, modifiedAt: number], label: [title: string], changed: [dirty: boolean] }>()
+const props = defineProps<{ cache: DraftCache, recovered?: LocalDraft, modifiedAt?: number, folder: string, refreshing: boolean, external?: boolean, active: boolean, initial?: { title: string, source: string, body: string, revision: string, mediaId?: string, cover?: string }, favorite: boolean, saving: boolean, position?: number }>()
+const emit = defineEmits<{ facets: [], favorite: [], discard: [], position: [value: number], finish: [source: string], saved: [source: string, title: string, body: string, modifiedAt: number, cover: string], label: [title: string], changed: [dirty: boolean] }>()
 const titleField = ref<HTMLInputElement>()
 const textField = ref<InstanceType<typeof LiveMarkdown>>()
 const reading = ref(false)
 const title = ref(props.recovered?.title ?? props.initial?.title ?? '')
 const body = ref(props.recovered?.body ?? props.initial?.body ?? '')
+let savedCover = props.initial?.cover ?? ''
+const cover = ref(props.recovered?.cover ?? savedCover)
 const source = ref(props.initial?.source ?? '')
 const dirty = ref(!!props.recovered)
 const pending = ref(false)
@@ -36,7 +38,7 @@ function backup() {
   if (!dirty.value) return
   void props.cache.update(cacheId, {
     id: cacheId, source: source.value, folder: props.folder, title: title.value, body: body.value,
-    modifiedAt: baseTime, creationId, time: Date.now(),
+    modifiedAt: baseTime, creationId, time: Date.now(), cover: cover.value,
   })
 }
 function clearBackup() {
@@ -67,7 +69,7 @@ function visibility() {
 watch(title, value => emit('label', value.trim() || '未命名'))
 watch(dirty, value => emit('changed', value))
 const preview = ref<HTMLElement>()
-defineExpose({ finish, title, body, reading, preview, textField, clearBackup })
+defineExpose({ finish, title, body, cover, reading, preview, textField, clearBackup })
 watch(() => props.external, changed => {
   if (changed && dirty.value) {
     clearTimeout(timer)
@@ -75,7 +77,7 @@ watch(() => props.external, changed => {
     error.value = conflictMessage
   }
 }, { immediate: true })
-watch([title, body], () => {
+watch([title, body, cover], () => {
   const first = !dirty.value
   dirty.value = true
   if (first) backup()
@@ -87,7 +89,9 @@ watch([title, body], () => {
 }, { flush: 'sync' })
 
 async function write(mode: 'save' | 'overwrite' | 'copy' = 'save') {
+  const image = cover.value
   const snapshot = { title: title.value, body: body.value, revision, folder: props.folder,
+    cover: (mode === 'copy' ? '' : savedCover) === image ? undefined : image,
     accountId: props.cache.owner, creationId: mode === 'copy' || !revision ? creationId : undefined }
   pending.value = true
   error.value = ''
@@ -132,8 +136,9 @@ async function write(mode: 'save' | 'overwrite' | 'copy' = 'save') {
     conflict.value = false
     source.value = data.source
     revision = data.revision
-    emit('saved', data.source, snapshot.title.trim() || '未命名', snapshot.body, data.modifiedAt)
-    dirty.value = title.value !== snapshot.title || body.value !== snapshot.body
+    savedCover = image
+    emit('saved', data.source, snapshot.title.trim() || '未命名', snapshot.body, data.modifiedAt, image)
+    dirty.value = title.value !== snapshot.title || body.value !== snapshot.body || cover.value !== image
     if (dirty.value) {
       backup()
       schedule()
@@ -149,7 +154,7 @@ async function save() {
   clearTimeout(timer)
   if (writing) await writing
   if (disposed || conflict.value || !dirty.value) return
-  if (!revision && !title.value.trim() && !body.value.trim()) {
+  if (!revision && !title.value.trim() && !body.value.trim() && !cover.value) {
     retry = 0
     error.value = ''
     dirty.value = false
@@ -244,10 +249,16 @@ onUnmounted(() => {
       <input ref="titleField" v-model="title" :readonly="leaving" placeholder="未命名" aria-label="笔记标题"
         maxlength="255" @keydown.enter="enterBody" />
       <LiveMarkdown ref="textField" v-model="body" :readonly="leaving" :position="position"
-        :owner="cache.owner" :media-id="mediaId"
+        :owner="cache.owner" :media-id="mediaId" v-model:cover="cover"
         @position="emit('position', $event)" />
     </div>
-    <footer>{{ body.length }} 字符</footer>
+    <footer>
+      <template v-if="cover">
+        <img :src="cover.includes('/') ? cover : '/covers/' + cover" referrerpolicy="no-referrer" alt="文章封面" />
+        <button v-if="!reading" :disabled="leaving" @click="cover = ''">移除封面</button>
+      </template>
+      <span>{{ body.length }} 字符</span>
+    </footer>
   </div>
 </template>
 
@@ -267,7 +278,9 @@ button:disabled { cursor: default; color: var(--muted); }
 .preview h1 { font: 700 32px/1.5 var(--serif); }
 input { width: 100%; color: inherit; background: transparent; border: 0; padding: 0; outline: none; caret-color: var(--accent); }
 input { font: 700 34px/1.5 var(--serif); margin-bottom: 20px; }
-footer { color: var(--muted); padding: 10px 24px; font-size: 12px; text-align: right; }
+footer { display: flex; align-items: center; gap: 8px; color: var(--muted); padding: 10px 24px; font-size: 12px; }
+footer img { width: 44px; height: 26px; border-radius: 4px; object-fit: cover; }
+footer span { margin-left: auto; }
 p span { flex: 1 1 180px; }
 p button { color: var(--accent); }
 p button:hover:enabled { background: var(--accent-soft); }

@@ -13,6 +13,7 @@ const message = ref('')
 const page = ref(0)
 const count = 24
 const documents = shallowRef(new Map<string, string>())
+const covers = shallowRef(new Map<string, string | undefined>())
 const renderer = new MarkdownIt({ html: false })
 const references = computed(() => {
   const url = selected.value?.url
@@ -21,6 +22,11 @@ const references = computed(() => {
   const key = url.split('/').pop()!.slice(0, 36)
   const paths: string[] = []
   for (const [path, body] of documents.value) {
+    const cover = covers.value.get(path)
+    if (cover === url || cover === original.slice(location.origin.length)) {
+      paths.push(path + '（封面）')
+      continue
+    }
     if (!body.includes(key)) continue
     const matches = renderer.parse(body, {}).some(block => block.children?.some(token => {
       if (token.type !== 'image') return false
@@ -38,13 +44,15 @@ function clear() {
   items.value = []
   selected.value = undefined
   documents.value = new Map()
+  covers.value = new Map()
 }
 function showPage(index: number) {
   page.value = index
   selected.value = items.value[index * count]
 }
-async function open(notes: Map<string, string>) {
+async function open(notes: Map<string, string>, images: Map<string, string | undefined>) {
   clear()
+  covers.value = images
   documents.value = notes
   const controller = request = new AbortController()
   dialog.value?.showModal()
@@ -87,7 +95,7 @@ defineExpose({ open })
           <a :href="originalImage(selected.url)" target="_blank" rel="noopener">查看原图</a>
           <strong>当前笔记引用 · {{ references.length }}</strong>
           <small v-for="path in references" :key="path">{{ path }}</small>
-          <small>仅统计当前知识库正文和已打开的草稿。</small>
+          <small>统计当前知识库正文、封面和已打开的草稿。</small>
         </aside>
       </main>
       <footer v-if="selected">

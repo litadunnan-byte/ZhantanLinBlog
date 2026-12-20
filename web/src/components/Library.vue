@@ -19,7 +19,7 @@ import { imageOptions } from '../lib/imageUpload'
 
 const props = defineProps<{ accountId: number, admin: boolean, review: boolean, name: string, pending: boolean, error: string }>()
 defineEmits(['logout'])
-type Note = { category: string, tags: string[], source: string, title: string, updated: string, modifiedAt: number, visibility: 'PUBLIC' | 'PRIVATE', excerpt: string, body: string }
+type Note = { category: string, tags: string[], source: string, title: string, updated: string, modifiedAt: number, visibility: 'PUBLIC' | 'PRIVATE', excerpt: string, body: string, cover?: string }
 const views = { title: '纯标题', status: '时间状态', excerpt: '含摘要' }
 const view = ref<keyof typeof views>('status')
 const notes = ref<Note[]>([])
@@ -509,7 +509,7 @@ async function load(latest?: string, discard?: DraftTab) {
     busy.value = false
   }
 }
-type Existing = { title: string, body: string, revision: string, source: string, mediaId?: string }
+type Existing = { title: string, body: string, revision: string, source: string, mediaId?: string, cover?: string }
 type DraftTab = { recovered?: LocalDraft, external?: boolean, initial?: Existing, id: number, path: string, folder: string, title: string, dirty: boolean }
 const drafts = ref<DraftTab[]>([])
 const editors = shallowReactive(new Map<number, InstanceType<typeof DraftEditor>>())
@@ -517,11 +517,15 @@ const currentEditor = computed(() => editors.get(draftFor(selected.value)?.id ??
 const gallery = ref<InstanceType<typeof ImageLibrary>>()
 function openGallery() {
   const documents = new Map(notes.value.map(note => [note.source, note.body]))
+  const covers = new Map(notes.value.map(note => [note.source, note.cover]))
   for (const draft of drafts.value) {
     const editor = editors.get(draft.id)
-    if (editor) documents.set(draft.path, editor.body)
+    if (editor) {
+      documents.set(draft.path, editor.body)
+      covers.set(draft.path, editor.cover)
+    }
   }
-  gallery.value?.open(documents)
+  gallery.value?.open(documents, covers)
 }
 provide('openImageLibrary', openGallery)
 const backlinks = computed(() => indexBacklinks(notes.value))
@@ -555,7 +559,8 @@ async function findDrafts() {
     const pending = await cache.pending()
     for (const draft of pending) {
       const note = bySource.value.get(draft.source)
-      if (note && note.body === draft.body && note.title === (draft.title.trim() || '未命名')) {
+      if (note && note.body === draft.body && note.title === (draft.title.trim() || '未命名')
+          && (draft.cover === undefined || draft.cover === (note.cover ?? ''))) {
         void cache.update(draft.id)
       } else recoveries.value.push(draft)
     }
@@ -644,16 +649,16 @@ function selectTab(path: string) {
 watch(selected, () => {
   strip.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }, { flush: 'post' })
-async function savedDraft(draft: DraftTab, source: string, title: string, body: string, modifiedAt: number) {
+async function savedDraft(draft: DraftTab, source: string, title: string, body: string, modifiedAt: number, cover: string) {
   changes++
   draft.external = false
   const previous = draft.path
   const now = new Date()
-  const note: Note = { source, title, body, visibility: 'PRIVATE', category: '未分类', tags: [],
+  const note: Note = { source, title, body, cover, visibility: 'PRIVATE', category: '未分类', tags: [],
     updated: now.toLocaleDateString('sv-SE'), modifiedAt, excerpt: body.slice(0, 120) }
   const index = notes.value.findIndex(item => item.source === source)
   if (index < 0) notes.value.unshift(note)
-  else notes.value[index] = { ...notes.value[index], title, body, modifiedAt }
+  else notes.value[index] = { ...notes.value[index], title, body, cover, modifiedAt }
   if (previous !== source) {
     movePanel(previous, source)
     draft.path = source
@@ -1579,7 +1584,7 @@ onUnmounted(() => {
           :position="positions.get(draft.path)" @position="positions.set(draft.path, $event)"
           :favorite="favorites.has(draft.path)" :saving="saving" @favorite="toggleFavorite(draft.path)"
           @label="draft.title = $event" @changed="draft.dirty = $event"
-          @saved="(source, title, body, modifiedAt) => savedDraft(draft, source, title, body, modifiedAt)"
+          @saved="(source, title, body, modifiedAt, cover) => savedDraft(draft, source, title, body, modifiedAt, cover)"
           :inert="discarding === draft.id" :refreshing="busy" :external="draft.external" @discard="discardDraft(draft)"
           @finish="removeDraft(draft)" />
       <p v-if="opening">正在打开笔记…</p>

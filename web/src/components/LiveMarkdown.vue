@@ -17,8 +17,8 @@ import { documentSearch, markdownShortcuts, toggleEmphasis } from '../lib/markdo
 import { slashCommands } from '../lib/slashCommands'
 import { imageSize } from '../lib/imageWidth'
 
-const props = defineProps<{ modelValue: string, readonly: boolean, position?: number, owner: number, mediaId?: string }>()
-const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value: number] }>()
+const props = defineProps<{ modelValue: string, readonly: boolean, position?: number, owner: number, mediaId?: string, cover: string }>()
+const emit = defineEmits<{ 'update:modelValue': [text: string], 'update:cover': [url: string], position: [value: number] }>()
 const host = ref<HTMLElement>()
 const lock = new Compartment()
 let editor: EditorView | undefined
@@ -240,6 +240,7 @@ class ListFold extends WidgetType {
 const descriptionDialog = ref<HTMLDialogElement>()
 const alternative = ref('')
 const caption = ref('')
+const asCover = ref(false)
 let applyDescription: (() => void) | undefined
 function saveDescription() {
   applyDescription?.()
@@ -312,8 +313,11 @@ class ImagePreview extends WidgetType {
       const doc = view.state.doc
       alternative.value = img.alt
       caption.value = img.title
+      asCover.value = props.cover === this.src
       applyDescription = () => {
         if (view.state.readOnly || view.state.doc !== doc) return
+        if (asCover.value !== (props.cover === this.src)) emit('update:cover', asCover.value ? this.src : '')
+        if (alternative.value === img.alt && caption.value === img.title) return
         const label = alternative.value === img.alt ? alt : alternative.value.replace(/[\[\]\\]/g, '\\$&')
         const suffix = this.alt.slice(alt.length)
         const title = caption.value === img.title ? this.title :
@@ -589,7 +593,8 @@ onBeforeUnmount(() => {
         <strong>编辑图片说明</strong>
         <label>替代文字<input v-model="alternative" placeholder="描述图片内容，供读屏或加载失败时使用" /></label>
         <label>图片说明<input v-model="caption" placeholder="悬停和查看大图时显示" /></label>
-        <small>仅修改正文中这一次图片引用。</small>
+        <label class="cover-choice"><input v-model="asCover" type="checkbox" />设为文章封面</label>
+        <small>说明与替代文字仅影响本次引用。封面随笔记保存。</small>
         <footer>
           <button type="button" @click="descriptionDialog?.close()">取消</button>
           <button>确定</button>
@@ -694,6 +699,7 @@ onBeforeUnmount(() => {
 .description::backdrop { background: #1116; }
 .description form, .description label { display: grid; gap: 12px; }
 .description label { gap: 5px; font-size: 14px; }
+.description .cover-choice { display: flex; align-items: center; accent-color: var(--accent); }
 .description small { color: var(--muted); }
 .description footer { display: flex; justify-content: flex-end; gap: 8px; }
 .description input, .description button { color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: inherit; min-width: 0; }

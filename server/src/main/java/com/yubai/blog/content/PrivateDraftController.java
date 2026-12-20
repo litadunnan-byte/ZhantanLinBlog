@@ -344,11 +344,11 @@ class PrivateDraftController {
         return source;
     }
 
-    record Draft(String title, String folder, String body, String revision, Long accountId, UUID creationId) {}
+    record Draft(String title, String folder, String body, String revision, Long accountId, UUID creationId, String cover) {}
     record Saved(String source, String revision, long modifiedAt, UUID mediaId) {}
     private record Edit(long user, Path file, String header, String title, byte[] digest) {}
     record OpenRequest(String source) {}
-    record Opened(String title, String body, String revision, UUID mediaId) {}
+    record Opened(String title, String body, String revision, UUID mediaId, String cover) {}
 
     private UUID mediaId(String slug) {
         return UUID.nameUUIDFromBytes(slug.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -489,7 +489,7 @@ class PrivateDraftController {
         String revision = UUID.randomUUID().toString();
         session.setAttribute("edit-" + revision, new Edit(user.id(), file, header, doc.post().title(),
                 digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
-        return new Opened(doc.post().title(), doc.body(), revision, mediaId(doc.post().slug()));
+        return new Opened(doc.post().title(), doc.body(), revision, mediaId(doc.post().slug()), doc.post().cover());
     }
 
     private String header(Edit previous, String title) throws IOException {
@@ -539,6 +539,13 @@ class PrivateDraftController {
                 previous = edit;
             }
             String header = header(previous, title);
+            String cover = draft.cover();
+            if (cover != null) {
+                if (!cover.isEmpty() && (!MarkdownParser.draftCover(cover)
+                        || cover.startsWith("/") && !cover.startsWith("/api/library/images/" + user.id() + "/")))
+                    throw new ResponseStatusException(BAD_REQUEST);
+                header = MarkdownFacets.cover(header, cover.isEmpty() ? "" : json.writeValueAsString(cover));
+            }
             String raw = header + (draft.body() == null ? "" : draft.body());
             var parsed = parser.parse(raw, name + ".md", LocalDate.now(), source);
             if (parsed.post().visibility() != Visibility.PRIVATE || !title.equals(parsed.post().title()))
