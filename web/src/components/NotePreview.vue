@@ -1,14 +1,24 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import MarkdownIt from 'markdown-it'
+import { applyImageWidth } from '../lib/imageWidth'
 import tasks from 'markdown-it-task-lists'
 import DOMPurify from 'dompurify'
 import '../reader.css'
 import { codeHeader } from '../lib/codeHeader'
+import ImageViewer from './ImageViewer.vue'
 
 const props = defineProps<{ body: string, editable?: boolean }>()
 const emit = defineEmits<{ task: [line: number] }>()
 const host = ref<HTMLElement>()
+const viewer = ref<InstanceType<typeof ImageViewer>>()
+function viewImage(event: MouseEvent | KeyboardEvent) {
+  const image = event.target
+  if (!(image instanceof HTMLImageElement) || !host.value || event.ctrlKey || event.metaKey) return
+  event.preventDefault()
+  event.stopPropagation()
+  viewer.value?.open(image, [...host.value.querySelectorAll('img')])
+}
 const renderer = new MarkdownIt({ html: false, linkify: false }).use(tasks)
 renderer.renderer.rules.list_item_open = (tokens, i, options, _, self) => {
   const token = tokens[i]
@@ -76,6 +86,13 @@ watch([host, () => props.body], ([element, body]) => {
   if (!element) return
   const fragment = DOMPurify.sanitize(renderer.render(body), { RETURN_DOM_FRAGMENT: true })
   if (fragment) {
+    fragment.querySelectorAll('img').forEach(img => {
+      applyImageWidth(img)
+      img.loading = 'lazy'
+      img.tabIndex = 0
+      img.setAttribute('role', 'button')
+      img.setAttribute('aria-label', '查看图片 ' + img.alt)
+    })
     renderReferences(fragment)
     prepareLists(fragment)
     for (const code of fragment.querySelectorAll('pre > code')) {
@@ -91,9 +108,13 @@ watch([host, () => props.body], ([element, body]) => {
 }, { flush: 'post' })
 </script>
 
-<template><div ref="host" class="prose" /></template>
+<template>
+  <div ref="host" class="prose" @click="viewImage" @keydown.enter="viewImage" @keydown.space="viewImage" />
+  <Teleport to="body"><ImageViewer ref="viewer" /></Teleport>
+</template>
 
 <style scoped>
+.prose :deep(img) { cursor: zoom-in; }
 .prose :deep(.note-code-block) { margin: 1em 0; padding: 8px 16px 14px; background: var(--surface); border-radius: 10px; }
 .prose :deep(.note-code-block pre) { margin: 6px 0 0; overflow-x: auto; }
 .prose :deep(.note-code-block pre code) { font: 15px/1.75 var(--mono); padding: 0; background: transparent; }

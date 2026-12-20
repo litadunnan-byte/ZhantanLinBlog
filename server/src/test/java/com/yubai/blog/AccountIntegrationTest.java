@@ -647,6 +647,17 @@ class AccountIntegrationTest {
                 .andExpect(status().isForbidden());
         mvc.perform(get(url).session(session)).andExpect(status().isOk())
                 .andExpect(content().contentType("image/png")).andExpect(content().bytes(bytes.toByteArray()));
+        byte[] webp = java.util.Base64.getDecoder().decode("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA");
+        String pair = mvc.perform(multipart(path).file("image", webp).file("original", bytes.toByteArray())
+                .session(session).header("X-Blog-Request","1")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String derived = new com.fasterxml.jackson.databind.ObjectMapper().readTree(pair).get("url").asText();
+        assertThat(derived).endsWith(".png.webp");
+        mvc.perform(get(derived).session(session)).andExpect(content().contentType("image/webp"))
+                .andExpect(content().bytes(webp));
+        String original = derived.substring(0, derived.lastIndexOf('.'));
+        mvc.perform(get(original)).andExpect(status().isUnauthorized());
+        mvc.perform(get(original).session(session)).andExpect(content().bytes(bytes.toByteArray()));
     }
 
     @Test

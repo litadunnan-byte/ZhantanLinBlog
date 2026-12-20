@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import { applyImageWidth } from './imageWidth'
 import footnote from 'markdown-it-footnote'
 import mark from 'markdown-it-mark'
 import sub from 'markdown-it-sub'
@@ -86,11 +87,7 @@ export function renderMarkdown(body: string, posts: PublicPost[]) {
   if (!fragment) throw new Error("无法解析正文")
   fragment.querySelectorAll('img').forEach(img => {
     const src = img.getAttribute('src') || ''
-    const width = img.alt.match(/\|(\d+)$/)
-    if (width) {
-      img.width = Number(width[1])
-      img.alt = img.alt.slice(0, -width[0].length)
-    }
+    applyImageWidth(img)
     if (!/^(?:https?:\/\/|\/covers\/|\/published\/images\/)/i.test(src)) img.remove()
     img.loading = 'lazy'
     img.tabIndex = 0

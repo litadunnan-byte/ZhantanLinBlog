@@ -13,6 +13,7 @@ import DraftEditor from './DraftEditor.vue'
 import { createDraftCache, type LocalDraft } from '../lib/draftCache'
 import FacetManager from './FacetManager.vue'
 import { owner } from '../lib/profile'
+import { imageOptions } from '../lib/imageUpload'
 
 const props = defineProps<{ accountId: number, admin: boolean, review: boolean, name: string, pending: boolean, error: string }>()
 defineEmits(['logout'])
@@ -706,12 +707,26 @@ const tagInput = ref('')
 const facetError = ref('')
 const updatingFacets = ref(false)
 const categoryChoices = computed(() => [...new Set(notes.value.map(n => categoryPath(n.category ?? '')))].sort())
+const imageTab = ref(false)
+const options = ref(imageOptions(props.accountId))
+const imageError = ref('')
+function saveOptions() {
+  try {
+    localStorage.setItem('image-upload.' + props.accountId, JSON.stringify(options.value))
+    facetDialog.value?.close()
+  } catch {
+    imageError.value = '浏览器无法保存图片设置。'
+  }
+}
 function editFacets(path: string) {
   const note = bySource.value.get(path)
-  if (!note || note.visibility !== 'PRIVATE') return
+  if (note && note.visibility !== 'PRIVATE') return
+  options.value = imageOptions(props.accountId)
+  imageError.value = ''
+  imageTab.value = !note || !!draftFor(path)?.dirty
   facetNote.value = note
-  facetCategory.value = note.category === '未分类' ? '' : note.category
-  facetTags.value = [...new Set(note.tags)]
+  facetCategory.value = !note || note.category === '未分类' ? '' : note.category
+  facetTags.value = [...new Set(note?.tags)]
   tagInput.value = ''
   facetError.value = ''
   facetDialog.value?.showModal()
@@ -1360,9 +1375,35 @@ onUnmounted(() => {
     </dialog>
     <FacetManager ref="manager" :notes="notes" :dirty="drafts.filter(d => d.dirty).map(d => d.path)"
       @saved="facetsSaved" @batch-saved="batchFacetsSaved" />
-    <dialog ref="facetDialog" aria-labelledby="facet-title" @cancel="updatingFacets && $event.preventDefault()">
-      <form class="facet-form" @submit.prevent="saveFacets">
-        <strong id="facet-title">分类与标签</strong>
+    <dialog ref="facetDialog" aria-label="设置" @cancel="updatingFacets && $event.preventDefault()">
+      <div class="settings-tabs">
+        <button :aria-pressed="!imageTab" :disabled="!facetNote || updatingFacets || draftFor(facetNote.source)?.dirty"
+          title="保存笔记后可设置分类与标签" @click="imageTab = false">分类与标签</button>
+        <button :aria-pressed="imageTab" :disabled="updatingFacets" @click="imageTab = true">图片上传</button>
+      </div>
+      <form v-if="imageTab" class="image-options" @submit.prevent="saveOptions">
+        <label>上传方式
+          <select v-model="options.mode">
+            <option value="original">直接上传原图</option>
+            <option value="compress">同格式压缩</option>
+            <option value="webp">转换为 WebP</option>
+          </select>
+        </label>
+        <template v-if="options.mode !== 'original'">
+          <label>质量 {{ options.quality }}%
+            <input v-model.number="options.quality" type="range" min="40" max="100" aria-label="图片质量" />
+          </label>
+          <label><input v-model="options.keep" type="checkbox" /> 同时保留原图</label>
+          <small>处理后长边最多 2560 像素。GIF 和动画图片保留原文件。质量仅影响 JPEG 和 WebP。同格式压缩未变小时使用原图。</small>
+        </template>
+        <small>仅影响本浏览器当前账号之后选择、粘贴和拖入的图片。</small>
+        <p v-if="imageError" role="alert">{{ imageError }}</p>
+        <div>
+          <button type="button" @click="facetDialog?.close()">取消</button>
+          <button class="confirm">保存</button>
+        </div>
+      </form>
+      <form v-else class="facet-form" @submit.prevent="saveFacets">
         <small>{{ facetNote?.source }}</small>
         <label>分类<input v-model="facetCategory" list="category-options" placeholder="用 / 分层，留空为未分类" /></label>
         <datalist id="category-options"><option v-for="name in categoryChoices" :key="name" :value="name" /></datalist>
@@ -1604,6 +1645,13 @@ form { display: grid; gap: 12px; overflow-wrap: anywhere; }
 form div { display: flex; justify-content: flex-end; gap: 8px; }
 form .confirm { background: var(--accent-soft); color: var(--accent); }
 .facet-form label { display: grid; gap: 6px; }
+.settings-tabs { display: flex; gap: 6px; margin-bottom: 16px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.settings-tabs button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
+.image-options label { display: flex; gap: 8px; align-items: center; }
+.image-options select, .image-options input[type=range] { margin-left: auto; }
+.image-options input { accent-color: var(--accent); }
+.image-options input[type=checkbox] { flex: none; width: 16px; height: 16px; }
+.image-options small { color: var(--muted); line-height: 1.6; }
 .facet-form .chosen-tags { flex-wrap: wrap; justify-content: flex-start; }
 .chosen-tags button { background: var(--surface); padding: 4px 8px; }
 form p { margin: 0; }

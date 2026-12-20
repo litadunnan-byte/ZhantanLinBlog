@@ -223,8 +223,7 @@ onUnmounted(() => {
       <button @click="reading = !reading">
         <PenLine v-if="reading" /><BookOpen v-else />{{ reading ? '编辑' : '阅读' }}
       </button>
-      <button aria-label="分类与标签" aria-haspopup="dialog" :disabled="!source || pending || dirty || refreshing"
-        :title="!source || dirty ? '请先保存笔记再设置分类与标签' : '分类与标签'" @click="emit('facets')">
+      <button aria-label="设置" aria-haspopup="dialog" title="设置" @click="emit('facets')">
         <Settings />
       </button>
       <button v-if="conflict" class="save-action" :disabled="refreshing || pending" @click="resolveConflict('copy')">另存为副本</button>

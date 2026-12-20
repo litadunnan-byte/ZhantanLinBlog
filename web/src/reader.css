@@ -32,7 +32,7 @@ main.reading { width: min(1360px, calc(100% - 48px)); padding-top: 28px; }
 .prose h3 { font-size: 1.18em; }
 .prose p { margin: 1em 0; }
 .prose a { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 4px; }
-.prose img { height: auto; margin: 20px auto; border-radius: 6px; }
+.prose img { max-width: 100%; height: auto; margin: 20px auto; border-radius: 6px; }
 .prose table, .prose .katex-display, .diagram { display: block; overflow: auto; }
 .prose table { border-collapse: collapse; }
 .prose :is(th,td) { padding: 6px 12px; border: 1px solid var(--line); }

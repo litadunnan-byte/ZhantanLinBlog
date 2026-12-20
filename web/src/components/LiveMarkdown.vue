@@ -5,6 +5,7 @@ import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, ty
 import { defaultKeymap, history, historyKeymap, undo, redo, undoDepth, redoDepth } from '@codemirror/commands'
 import { Bold, Italic, Strikethrough, Code, Link2, List, ListOrdered, ListChecks, TextQuote, Undo2, Redo2 } from 'lucide-vue-next'
 import { ImagePlus, ImageUp, SquareCode } from 'lucide-vue-next'
+import { imageBody, imageOptions } from '../lib/imageUpload'
 import { formatBlock, insertImage, insertLink, toggleCodeBlock } from '../lib/markdownBlocks'
 import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
@@ -14,6 +15,7 @@ import { codeHeader } from '../lib/codeHeader'
 import { deletePair, pairHandler } from '../lib/markdownPairs'
 import { documentSearch, markdownShortcuts, toggleEmphasis } from '../lib/markdownShortcuts'
 import { slashCommands } from '../lib/slashCommands'
+import { imageSize } from '../lib/imageWidth'
 
 const props = defineProps<{ modelValue: string, readonly: boolean, position?: number, owner: number, mediaId?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [text: string], position: [value: number] }>()
@@ -32,6 +34,7 @@ async function addImages(files: FileList, pos?: number) {
   const view = editor
   if (!view || props.readonly || !files.length) return
   const batch = Array.from(files)
+  const preferences = imageOptions(props.owner)
   if (picker.value?.files === files) picker.value.value = ''
   const path = '/api/library/images/' + props.owner + '/' + props.mediaId
   const job = { pos: pos ?? view.state.selection.main.head, controller: new AbortController() }
@@ -42,10 +45,12 @@ async function addImages(files: FileList, pos?: number) {
     for (const file of batch) {
       if (!props.mediaId) throw new Error('无法获取图片目录，请刷新后重试。')
       if (file.size > 10 * 1024 * 1024) throw new Error('单张图片不能超过 10 MB。')
-      if (!/^image\/(png|jpeg|gif)$/.test(file.type)) throw new Error('请选择 PNG、JPEG 或 GIF 图片。')
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error('请选择 PNG、JPEG、GIF 或 WebP 图片。')
+      const body = await imageBody(file, preferences)
+      const headers = new Headers({ 'X-Blog-Request': '1' })
+      if (body instanceof Blob) headers.set('Content-Type', 'application/octet-stream')
       const response = await fetch(path, {
-        method: 'POST', body: file, signal: AbortSignal.any([job.controller.signal, AbortSignal.timeout(60000)]),
-        headers: { 'X-Blog-Request': '1', 'Content-Type': 'application/octet-stream' },
+        method: 'POST', body, headers, signal: AbortSignal.any([job.controller.signal, AbortSignal.timeout(60000)]),
       })
       if (response.status === 413) throw new Error('图片超过 10 MB 或 4000 万像素。')
       if (response.status === 415) throw new Error('图片格式不支持或文件损坏。')
@@ -88,8 +93,6 @@ const tools = [
   { label: '有序列表', icon: ListOrdered, run: formatBlock('ordered') },
   { label: '任务列表', icon: ListChecks, run: formatBlock('task') },
   { label: '引用', icon: TextQuote, run: formatBlock('quote') },
-  { label: '撤销', shortcut: 'Ctrl+Z', icon: Undo2, run: undo },
-  { label: '重做', shortcut: 'Ctrl+Y', icon: Redo2, run: redo },
 ]
 const floating = ref<HTMLElement>()
 const placement = ref<{ left: string, top: string }>()
@@ -222,21 +225,58 @@ class ImagePreview extends WidgetType {
   constructor(readonly src: string, readonly alt: string) { super() }
   eq(other: ImagePreview) { return this.src === other.src && this.alt === other.alt }
   toDOM(view: EditorView) {
+    const frame = document.createElement('span')
+    frame.className = 'image-frame'
+    const { alt, width } = imageSize(this.alt)
     const img = document.createElement('img')
     img.className = 'md-image'
-    img.alt = this.alt || '图片'
+    img.alt = alt.replace(/\\([\[\]\\])/g, '$1') || '图片'
+    if (width) img.width = width
+    img.draggable = false
     img.loading = 'lazy'
     img.referrerPolicy = 'no-referrer'
     img.onload = img.onerror = () => { if (img.isConnected) view.requestMeasure() }
     img.onmousedown = event => {
       if (event.button !== 0) return
       event.preventDefault()
-      const anchor = view.posAtDOM(img)
+      const anchor = view.posAtDOM(frame)
       view.focus()
       view.dispatch({ selection: { anchor } })
     }
     img.src = this.src
-    return img
+    const handle = document.createElement('span')
+    handle.className = 'image-resize'
+    handle.title = '拖动调整宽度'
+    handle.onpointerdown = event => {
+      if (event.button !== 0 || view.state.readOnly || !img.naturalWidth) return
+      event.preventDefault()
+      event.stopPropagation()
+      const original = img.getAttribute('width')
+      const start = img.getBoundingClientRect().width
+      const doc = view.state.doc
+      const from = view.posAtDOM(frame) + 2 + alt.length
+      handle.setPointerCapture(event.pointerId)
+      frame.classList.add('resizing')
+      handle.onpointermove = move => {
+        img.width = Math.max(32, Math.round(start + move.clientX - event.clientX))
+        frame.dataset.size = img.offsetWidth + ' px'
+        view.requestMeasure()
+      }
+      handle.onlostpointercapture = () => {
+        handle.onpointermove = handle.onpointerup = null
+        frame.classList.remove('resizing')
+        if (original === null) img.removeAttribute('width')
+        else img.setAttribute('width', original)
+        view.requestMeasure()
+      }
+      handle.onpointerup = () => {
+        if (doc !== view.state.doc || view.state.readOnly || img.offsetWidth === Math.round(start)) return
+        view.dispatch({ changes: { from, to: from + this.alt.length - alt.length,
+          insert: '|' + img.offsetWidth }, userEvent: 'input.resize' })
+      }
+    }
+    frame.append(img, handle)
+    return frame
   }
 }
 
@@ -313,8 +353,8 @@ function decorate(view: EditorView) {
         if (url && end && to <= line.to && !selected(from, to)) {
           const src = state.sliceDoc(url.from, url.to)
           if ((/^https?:\/\//i.test(src) && URL.canParse(src)) ||
-              /^\/api\/library\/images\/\d+\/[\da-f-]{36}\/[\da-f-]{36}\.(png|jpeg|gif)$/.test(src)) {
-            const alt = state.sliceDoc(from + 2, end.from).replace(/\\([\[\]\\])/g, '$1')
+              /^\/api\/library\/images\/\d+\/[\da-f-]{36}\/[\da-f-]{36}(\.(png|jpeg|gif|webp)){1,2}$/.test(src)) {
+            const alt = state.sliceDoc(from + 2, end.from)
             ranges.push(Decoration.replace({ widget: new ImagePreview(src, alt) }).range(from, to))
           }
         }
@@ -493,7 +533,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="format-bar" role="group" aria-label="正文格式">
-    <input ref="picker" hidden type="file" multiple accept="image/png,image/jpeg,image/gif"
+    <input ref="picker" hidden type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp"
       @change="picker?.files?.length && addImages(picker.files)" />
     <select :value="heading" aria-label="标题级别" :disabled="readonly"
       @change="applyFormat(formatBlock(Number(($event.target as HTMLSelectElement).value)))">
@@ -502,10 +542,16 @@ onBeforeUnmount(() => {
     </select>
     <button v-for="tool in tools" :key="tool.label" type="button" :aria-label="tool.label"
       :title="tool.shortcut ? tool.label + ' (' + tool.shortcut + ')' : tool.label"
-      :disabled="readonly || (tool.run === undo && !undoable) || (tool.run === redo && !redoable)"
+      :disabled="readonly"
       @mousedown.prevent @click="applyFormat(tool.run)">
       <component :is="tool.icon" :size="16" />
     </button>
+    <div class="history-tools" role="group" aria-label="编辑历史">
+      <button type="button" aria-label="撤销" title="撤销 (Ctrl+Z)" :disabled="readonly || !undoable"
+        @mousedown.prevent @click="applyFormat(undo)"><Undo2 :size="16" /></button>
+      <button type="button" aria-label="重做" title="重做 (Ctrl+Y)" :disabled="readonly || !redoable"
+        @mousedown.prevent @click="applyFormat(redo)"><Redo2 :size="16" /></button>
+    </div>
   </div>
   <div class="live">
     <div v-if="uploading || uploadStatus" class="upload-status" role="status">
@@ -529,7 +575,7 @@ onBeforeUnmount(() => {
 .format-bar select { padding: 5px; font: inherit; color: var(--ink); background: var(--bg); }
 .format-bar button:hover:enabled, .format-bar select:hover { color: var(--accent); background: var(--accent-soft); }
 .format-bar button:disabled { opacity: .35; cursor: default; }
-.format-bar button[aria-label="撤销"] { margin-left: auto; }
+.history-tools { display: flex; flex: none; gap: 2px; margin-left: auto; }
 @container (max-width: 455px) {
   .format-bar button { padding-inline: 4px; }
 }
@@ -576,7 +622,11 @@ onBeforeUnmount(() => {
 .live :deep(.md-italic) { font-style: italic; }
 .live :deep(.md-strike) { text-decoration: line-through; }
 .live :deep(.md-link) { color: var(--accent); text-decoration: underline; }
-.live :deep(.md-image) { max-width: 100%; height: auto; vertical-align: middle; cursor: text; }
+.live :deep(.image-frame) { display: inline-block; position: relative; max-width: 100%; vertical-align: middle; }
+.live :deep(.md-image) { display: block; max-width: 100%; height: auto; cursor: text; }
+.live :deep(.image-resize) { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: ew-resize; touch-action: none; }
+.live :deep(.image-frame:is(:hover,.resizing) .image-resize) { border: 3px solid var(--accent); border-width: 0 3px 3px 0; background: var(--bg); border-radius: 4px; }
+.live :deep(.resizing::after) { content: attr(data-size); position: absolute; right: 22px; bottom: 2px; padding: 1px 6px; font: 12px/1.6 var(--sans); color: var(--ink); background: var(--bg); border-radius: 4px; pointer-events: none; }
 .live :deep(.md-reference) { color: var(--accent); }
 .live :deep([data-note-target]) { cursor: pointer; }
 .live :deep(.md-code) { font: .92em var(--mono); background: var(--surface); }
