@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import MarkdownIt from 'markdown-it'
+import { withMath } from '../lib/mathRenderer'
 import { applyImageWidth } from '../lib/imageWidth'
 import tasks from 'markdown-it-task-lists'
 import DOMPurify from 'dompurify'
@@ -19,7 +20,7 @@ function viewImage(event: MouseEvent | KeyboardEvent) {
   event.stopPropagation()
   viewer.value?.open(image, [...host.value.querySelectorAll('img')])
 }
-const renderer = new MarkdownIt({ html: false, linkify: false }).use(tasks)
+const renderer = withMath(new MarkdownIt({ html: false, linkify: false }).use(tasks))
 renderer.renderer.rules.list_item_open = (tokens, i, options, _, self) => {
   const token = tokens[i]
   if (token.map) token.attrSet('data-line', String(token.map[0]))
@@ -59,7 +60,7 @@ function renderReferences(fragment: DocumentFragment) {
   const texts: Text[] = []
   while (walker.nextNode()) {
     const text = walker.currentNode as Text
-    if (text.data.includes('[') && !text.parentElement?.closest('a, code, pre')) texts.push(text)
+    if (text.data.includes('[') && !text.parentElement?.closest('a, code, pre, .katex')) texts.push(text)
   }
   for (const text of texts) {
     const parts = document.createDocumentFragment()

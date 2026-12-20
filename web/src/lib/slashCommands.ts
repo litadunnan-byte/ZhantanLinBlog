@@ -1,10 +1,29 @@
 import { autocompletion, completionKeymap, completionStatus, pickedCompletion, type Completion } from '@codemirror/autocomplete'
 import { isolateHistory } from '@codemirror/commands'
 import { syntaxTree } from '@codemirror/language'
-import type { EditorState } from '@codemirror/state'
+import type { EditorState, StateCommand } from '@codemirror/state'
 import { keymap, type EditorView } from '@codemirror/view'
 
 type Entry = { label: string, keyword: string, before: string, after?: string, placeholder?: string }
+
+const table = {
+  label: '插入表格', keyword: 'table', before: '| ', placeholder: '列一',
+  after: ' | 列二 | 列三 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n',
+}
+
+export const insertTable: StateCommand = ({ state, dispatch }) => {
+  if (state.readOnly || state.selection.ranges.length !== 1) return false
+  const line = state.doc.lineAt(state.selection.main.to)
+  const from = line.text.trim() ? line.to : line.from
+  const prefix = line.text.trim() ? '\n\n' : ''
+  const anchor = from + prefix.length + table.before.length
+  dispatch(state.update({
+    changes: { from, to: line.to, insert: prefix + table.before + table.placeholder + table.after },
+    selection: { anchor, head: anchor + table.placeholder.length },
+    annotations: isolateHistory.of('full'), userEvent: 'input.format', scrollIntoView: true,
+  }))
+  return true
+}
 
 const entries: Entry[] = [
   ...['一', '二', '三', '四', '五', '六'].map((number, i) => ({
@@ -14,6 +33,9 @@ const entries: Entry[] = [
   { label: '有序列表', keyword: 'ordered', before: '1. ' },
   { label: '任务列表', keyword: 'todo', before: '- [ ] ' },
   { label: '引用', keyword: 'quote', before: '> ' },
+  table,
+  { label: '行内公式', keyword: 'math', before: '$', placeholder: 'x^2', after: '$' },
+  { label: '块级公式', keyword: 'formula', before: '$$\n', placeholder: 'x^2', after: '\n$$\n' },
   { label: '代码块', keyword: 'code', before: '```\n', after: '\n```' },
   { label: '行内代码', keyword: 'inline', before: '`', after: '`' },
   { label: '双链', keyword: 'wiki', before: '[[', after: ']]' },

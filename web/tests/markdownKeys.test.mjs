@@ -4,7 +4,37 @@ import { EditorState } from '@codemirror/state'
 import { history, undo, redo } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
-import { enterMarkdown, indentList } from '../src/lib/markdownKeys.ts'
+import { enterMarkdown, indentList, tableTab } from '../src/lib/markdownKeys.ts'
+import { insertTable } from '../src/lib/slashCommands.ts'
+
+test('表格跳过分隔行、识别转义竖线、支持反向移动和新增行撤销', () => {
+  const doc = '| A\\|B | C |\n| --- | --- |\n|  | D |'
+  let state = EditorState.create({ doc, selection: { anchor: 2 },
+    extensions: [markdown({ extensions: GFM }), history()] })
+  function run(command) {
+    command({ state, dispatch: tr => { state = tr.state } })
+    const { from, to } = state.selection.main
+    return state.sliceDoc(from, to)
+  }
+  assert.equal(run(tableTab(false)), 'C')
+  assert.equal(run(tableTab(false)), '')
+  assert.equal(state.selection.main.head, doc.indexOf('|  |') + 2)
+  assert.equal(run(tableTab(true)), 'C')
+  run(tableTab(false))
+  assert.equal(run(tableTab(false)), 'D')
+  run(tableTab(false))
+  assert.equal(state.doc.toString(), doc + '\n|  |  |')
+  run(undo)
+  assert.equal(state.doc.toString(), doc)
+})
+
+test('插入表格保留已有正文，代码块内的竖线不触发表格导航', () => {
+  const apply = editor('正文')
+  assert.match(apply(insertTable), /^正文\n\n\| 列一 \| 列二 \| 列三 \|/)
+  assert.equal(apply(undo), '正文')
+  const code = '~~~\n| A | B |\n| --- | --- |\n~~~'
+  assert.equal(editor(code, 6)(tableTab(false)), code)
+})
 
 function editor(doc, anchor = doc.length, head = anchor) {
   let state = EditorState.create({ doc, selection: { anchor, head }, extensions: [markdown({ extensions: GFM }), history()] })

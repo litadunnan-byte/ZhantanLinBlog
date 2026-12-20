@@ -2,6 +2,7 @@ import { syntaxTree } from '@codemirror/language'
 import { insertNewlineContinueMarkupCommand, deleteMarkupBackward } from '@codemirror/lang-markdown'
 import type { StateCommand, ChangeSpec } from '@codemirror/state'
 import type { KeyBinding } from '@codemirror/view'
+import type { SyntaxNode } from '@lezer/common'
 
 const continueMarkup = insertNewlineContinueMarkupCommand({ nonTightLists: false })
 
@@ -108,7 +109,54 @@ export function indentList(outdent: boolean): StateCommand {
   }
 }
 
+export function tableCells(row: SyntaxNode, doc: import('@codemirror/state').Text) {
+  const cells = []
+  const boundaries = row.getChildren('TableDelimiter').map(mark => mark.from)
+  if (boundaries[0] !== row.from) boundaries.unshift(row.from - 1)
+  if (boundaries.at(-1) !== row.to - 1) boundaries.push(row.to)
+  for (let i = 1; i < boundaries.length; i++) {
+    const start = boundaries[i - 1] + 1
+    const end = boundaries[i]
+    const text = doc.sliceString(start, end)
+    const value = text.trim()
+    const anchor = start + (value ? text.indexOf(value) : Math.floor(text.length / 2))
+    cells.push({ start, end, anchor, head: anchor + value.length })
+  }
+  return cells
+}
+
+export function tableTab(backward: boolean): StateCommand {
+  return ({ state, dispatch }) => {
+    if (state.readOnly || state.selection.ranges.length !== 1) return false
+    const { from, to } = state.selection.main
+    let row: SyntaxNode | null = syntaxTree(state).resolveInner(from, 1)
+    if (row.name === 'Document') row = syntaxTree(state).resolveInner(from, -1)
+    while (row && row.name !== 'TableRow' && row.name !== 'TableHeader') row = row.parent
+    if (!row || row.parent?.parent?.name !== 'Document') return false
+    const cells = tableCells(row, state.doc)
+    const index = cells.findIndex(c => from >= c.start && to <= c.end)
+    if (index < 0) return false
+    let target = cells[index + (backward ? -1 : 1)]
+    if (!target) {
+      let sibling = backward ? row.prevSibling : row.nextSibling
+      if (sibling?.name === 'TableDelimiter') sibling = backward ? sibling.prevSibling : sibling.nextSibling
+      if (sibling) {
+        const next = tableCells(sibling, state.doc)
+        target = next[backward ? next.length - 1 : 0]
+      } else if (!backward) {
+        const columns = tableCells(row.parent.firstChild!, state.doc).length
+        dispatch(state.update({ changes: { from: row.to, insert: '\n|' + '  |'.repeat(columns) },
+          selection: { anchor: row.to + 3 }, userEvent: 'input.table', scrollIntoView: true }))
+        return true
+      }
+    }
+    if (target) dispatch(state.update({ selection: target, scrollIntoView: true }))
+    return true
+  }
+}
+
 export const markdownKeys: KeyBinding[] = [
+  { key: 'Tab', run: tableTab(false), shift: tableTab(true) },
   { key: 'Enter', run: enterMarkdown },
   { key: 'Backspace', run: deleteMarkupBackward },
   { key: 'Tab', run: indentList(false), shift: indentList(true) },

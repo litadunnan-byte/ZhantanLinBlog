@@ -7,8 +7,7 @@ import sup from 'markdown-it-sup'
 import tasks from 'markdown-it-task-lists'
 import alerts from 'markdown-it-github-alerts'
 import container from 'markdown-it-container'
-import { katex } from '@mdit/plugin-katex'
-import 'katex/dist/katex.min.css'
+import { withMath } from './mathRenderer'
 import hljs from 'highlight.js/lib/common'
 import DOMPurify from 'dompurify'
 import { articleUrl } from './catalog'
@@ -17,7 +16,7 @@ import type { PublicPost } from '../types'
 const md = new MarkdownIt({ html: true })
 md
   .use(footnote).use(mark).use(sub).use(sup).use(tasks).use(alerts)
-  .use(katex, { throwOnError: false, trust: false, output: 'html' })
+  .use(withMath)
   .use(container, 'code-group')
   .use(container, 'details', {
     render(tokens: { nesting: number, info: string }[], i: number) {

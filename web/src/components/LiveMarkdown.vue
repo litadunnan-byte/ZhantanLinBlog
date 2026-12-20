@@ -4,7 +4,7 @@ import { Compartment, EditorState, StateEffect, type Range } from '@codemirror/s
 import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, undo, redo, undoDepth, redoDepth } from '@codemirror/commands'
 import { Bold, Italic, Strikethrough, Code, Link2, List, ListOrdered, ListChecks, TextQuote, Undo2, Redo2 } from 'lucide-vue-next'
-import { ImagePlus, ImageUp, Images, SquareCode } from 'lucide-vue-next'
+import { ImagePlus, ImageUp, Images, SquareCode, Table2 } from 'lucide-vue-next'
 import { downloadImage, imageBody, imageOptions } from '../lib/imageUpload'
 import { formatBlock, insertImage, insertLink, toggleCodeBlock } from '../lib/markdownBlocks'
 import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
@@ -14,7 +14,9 @@ import { markdownKeys } from '../lib/markdownKeys'
 import { codeHeader } from '../lib/codeHeader'
 import { deletePair, pairHandler } from '../lib/markdownPairs'
 import { documentSearch, markdownShortcuts, toggleEmphasis } from '../lib/markdownShortcuts'
-import { slashCommands } from '../lib/slashCommands'
+import { insertTable, slashCommands } from '../lib/slashCommands'
+import { blockPreview, MathPreview } from '../lib/blockPreview'
+import { mathSyntax } from '../lib/mathSyntax'
 import { imageSize } from '../lib/imageWidth'
 
 const props = defineProps<{ modelValue: string, readonly: boolean, position?: number, owner: number, mediaId?: string, cover: string }>()
@@ -94,7 +96,6 @@ async function addImages(files: FileList, pos?: number) {
 const line = ref(0)
 const undoable = ref(false)
 const redoable = ref(false)
-const heading = ref(0)
 const inlineTools = [
   { label: '粗体', shortcut: 'Ctrl+B', icon: Bold, run: toggleEmphasis('**') },
   { label: '斜体', shortcut: 'Ctrl+I', icon: Italic, run: toggleEmphasis('*') },
@@ -108,6 +109,7 @@ const tools = [
   ...inlineTools,
   { label: '上传本地图片', icon: ImageUp, run: chooseImage },
   { label: '从图库插入', icon: Images, run: browseImages },
+  { label: '插入表格', icon: Table2, run: insertTable },
   { label: '无序列表', icon: List, run: formatBlock('bullet') },
   { label: '有序列表', icon: ListOrdered, run: formatBlock('ordered') },
   { label: '任务列表', icon: ListChecks, run: formatBlock('task') },
@@ -164,13 +166,10 @@ function applyFormat(command: (view: EditorView) => boolean) {
   command(editor)
   if (command === browseImages) return
   editor.focus()
-  if (command === insertLink || command === insertImage) {
+  if (command === insertLink || command === insertImage || command === insertTable) {
     dismissed = true
     placement.value = undefined
   }
-}
-function headingLevel(text: string) {
-  return /^\s*(#{1,6})(?:\s|$)/.exec(text)?.[1].length ?? 0
 }
 function jump(index: number) {
   if (!editor) return
@@ -413,7 +412,13 @@ function decorate(view: EditorView) {
     enter({ name, from, to, node }) {
       const line = state.doc.lineAt(from)
       const here = selected(line.from, line.to)
-      if (name.startsWith('ATXHeading')) {
+      if (name === 'InlineMath') {
+        if (!selected(from, to)) {
+          const widget = new MathPreview(state.sliceDoc(from, to), false)
+          ranges.push(Decoration.replace({ widget }).range(from, to))
+        }
+        return false
+      } else if (name.startsWith('ATXHeading')) {
         ranges.push(Decoration.line({ class: 'md-heading md-h' + name.slice(-1) }).range(line.from))
       } else if (name === 'HeaderMark') {
         conceal(from, to + (state.sliceDoc(to, to + 1) === ' ' ? 1 : 0), here)
@@ -544,12 +549,12 @@ onMounted(() => {
     parent: host.value,
     doc: props.modelValue,
     extensions: [
-      markdown({ extensions: GFM, addKeymap: false }), history(),
+      markdown({ extensions: [GFM, mathSyntax], addKeymap: false }), history(),
       codeFolding({ placeholderDOM: () => document.createElement('span') }),
       pairHandler, documentSearch, slashCommands,
       keymap.of([{ key: 'Escape', run: dismissTools }, { key: 'Backspace', run: deletePair },
         ...markdownShortcuts, ...markdownKeys, ...historyKeymap, ...defaultKeymap]),
-      live, EditorView.lineWrapping, placeholder('开始写作…'),
+      blockPreview, live, EditorView.lineWrapping, placeholder('开始写作…'),
       lock.of(EditorState.readOnly.of(props.readonly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 正文', spellcheck: 'false' }),
       EditorView.updateListener.of(update => {
@@ -559,7 +564,6 @@ onMounted(() => {
         if (update.selectionSet || update.docChanged) {
           const row = update.state.doc.lineAt(update.state.selection.main.head)
           line.value = row.number - 1
-          heading.value = headingLevel(row.text)
           undoable.value = undoDepth(update.state) > 0
           redoable.value = redoDepth(update.state) > 0
         }
@@ -603,7 +607,6 @@ onMounted(() => {
   })
   window.addEventListener('pointerup', finishSelection)
   window.addEventListener('pointercancel', finishSelection)
-  heading.value = headingLevel(editor.state.doc.line(1).text)
   const position = props.position
   if (position) {
     // 等 CodeMirror 按实际字体测量行高后再恢复滚动位置。
@@ -653,11 +656,6 @@ onBeforeUnmount(() => {
   <div class="format-bar" role="group" aria-label="正文格式">
     <input ref="picker" hidden type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp"
       @change="picker?.files?.length && addImages(picker.files)" />
-    <select :value="heading" aria-label="标题级别" :disabled="readonly"
-      @change="applyFormat(formatBlock(Number(($event.target as HTMLSelectElement).value)))">
-      <option value="0">正文</option>
-      <option v-for="n in 6" :key="n" :value="n">H{{ n }}</option>
-    </select>
     <button v-for="tool in tools" :key="tool.label" type="button" :aria-label="tool.label"
       :title="tool.shortcut ? tool.label + ' (' + tool.shortcut + ')' : tool.label"
       :disabled="readonly"
@@ -689,9 +687,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .format-bar { container-type: inline-size; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin: -8px 0 14px; padding-bottom: 7px; border-bottom: 1px solid var(--line); color: var(--muted); }
-.format-bar button, .format-bar select { padding: 7px; border: 0; background: transparent; color: inherit; border-radius: 5px; cursor: pointer; }
-.format-bar select { padding: 5px; font: inherit; color: var(--ink); background: var(--bg); }
-.format-bar button:hover:enabled, .format-bar select:hover { color: var(--accent); background: var(--accent-soft); }
+.format-bar button { padding: 7px; border: 0; background: transparent; color: inherit; border-radius: 5px; cursor: pointer; }
+.format-bar button:hover:enabled { color: var(--accent); background: var(--accent-soft); }
+.live :deep(.md-formula) { cursor: text; }
+.live :deep(.md-formula .katex-display) { overflow-x: auto; padding-block: 4px; }
+.live :deep(.md-formula p) { margin: 0; }
 .format-bar button:disabled { opacity: .35; cursor: default; }
 .history-tools { display: flex; flex: none; gap: 2px; margin-left: auto; }
 @container (max-width: 455px) {
@@ -721,6 +721,12 @@ onBeforeUnmount(() => {
 .live :deep(.cm-scroller) { overflow: auto; font: 17px/1.95 var(--sans); }
 .live :deep(.cm-content) { padding: 0 0 12vh 20px; caret-color: var(--accent); }
 .live :deep(.cm-line) { padding: 0; }
+.live :deep(.md-table-preview) { overflow-x: auto; padding-block: 8px; }
+.live :deep(.md-table-preview table) { border-collapse: collapse; min-width: 55%; }
+.live :deep(.md-table-preview :is(th,td)) { min-width: 80px; padding: 6px 12px; border: 1px solid var(--line); cursor: text; }
+.live :deep(.md-table-preview th) { background: var(--surface); }
+.live :deep(.md-table-preview :is(th,td):hover) { background: var(--accent-soft); }
+.live :deep(.md-table-preview img) { max-width: 100%; height: auto; }
 .live :deep(.cm-line.md-block) {
   background: var(--surface);
   color: var(--ink);
