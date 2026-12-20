@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, watch, onMounted, onUnmounted, ref, shallowReactive } from 'vue'
-import { PanelRight, Search } from 'lucide-vue-next'
+import { provide } from 'vue'
+import { PanelRight, Search, Images } from 'lucide-vue-next'
+import ImageLibrary from './ImageLibrary.vue'
 import QuickPanel from './QuickPanel.vue'
 import LibraryOutline from './LibraryOutline.vue'
 import NoteProperties from './NoteProperties.vue'
@@ -512,6 +514,16 @@ type DraftTab = { recovered?: LocalDraft, external?: boolean, initial?: Existing
 const drafts = ref<DraftTab[]>([])
 const editors = shallowReactive(new Map<number, InstanceType<typeof DraftEditor>>())
 const currentEditor = computed(() => editors.get(draftFor(selected.value)?.id ?? -1))
+const gallery = ref<InstanceType<typeof ImageLibrary>>()
+function openGallery() {
+  const documents = new Map(notes.value.map(note => [note.source, note.body]))
+  for (const draft of drafts.value) {
+    const editor = editors.get(draft.id)
+    if (editor) documents.set(draft.path, editor.body)
+  }
+  gallery.value?.open(documents)
+}
+provide('openImageLibrary', openGallery)
 const backlinks = computed(() => indexBacklinks(notes.value))
 const resolveNote = computed(() => noteResolver(notes.value))
 function followReference(event: MouseEvent) {
@@ -1360,6 +1372,8 @@ onUnmounted(() => {
       </footer>
     </dialog>
     <LibraryTrash ref="bin" :reload="load" />
+    <ImageLibrary ref="gallery" :owner="accountId" :can-insert="!!currentEditor && !currentEditor.reading"
+      @insert="currentEditor?.textField?.insertGalleryImage($event)" />
     <dialog ref="trashDialog" aria-labelledby="trash-title" @cancel="renaming && $event.preventDefault()">
       <form @submit.prevent="moveToTrash">
         <strong id="trash-title">移入回收站？</strong>
@@ -1444,6 +1458,7 @@ onUnmounted(() => {
         <button v-for="f in filters" :key="f.key" :aria-pressed="!highlightFile && !folder && !category && !tag && scope === f.key" @click="filter(f.key)">
           <component :is="f.icon" />{{ f.name }}<small>{{ collection(f.key).length }}</small>
         </button>
+        <button class="open-bin" :disabled="busy" @click="openGallery"><Images />图片管理</button>
         <button class="open-bin" :disabled="busy" @click="bin?.open()"><Trash2 />回收站</button>
         <details class="facets">
           <summary title="右键分类名称进行管理">分类</summary>

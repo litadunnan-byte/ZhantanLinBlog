@@ -658,6 +658,14 @@ class AccountIntegrationTest {
         String original = derived.substring(0, derived.lastIndexOf('.'));
         mvc.perform(get(original)).andExpect(status().isUnauthorized());
         mvc.perform(get(original).session(session)).andExpect(content().bytes(bytes.toByteArray()));
+        String gallery = "/api/library/images?accountId=";
+        mvc.perform(get(gallery + id)).andExpect(status().isUnauthorized());
+        mvc.perform(get(gallery + (id + 1)).session(session)).andExpect(status().isForbidden());
+        var responseList = mvc.perform(get(gallery + id).session(session)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store")).andReturn().getResponse();
+        var entries = new com.fasterxml.jackson.databind.ObjectMapper().readTree(responseList.getContentAsString());
+        var urls = entries.findValuesAsText("url");
+        assertThat(urls).contains(url, derived).doesNotContain(original);
     }
 
     @Test

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { inject, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { Compartment, EditorState, StateEffect, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, undo, redo, undoDepth, redoDepth } from '@codemirror/commands'
 import { Bold, Italic, Strikethrough, Code, Link2, List, ListOrdered, ListChecks, TextQuote, Undo2, Redo2 } from 'lucide-vue-next'
-import { ImagePlus, ImageUp, SquareCode } from 'lucide-vue-next'
+import { ImagePlus, ImageUp, Images, SquareCode } from 'lucide-vue-next'
 import { imageBody, imageOptions } from '../lib/imageUpload'
 import { formatBlock, insertImage, insertLink, toggleCodeBlock } from '../lib/markdownBlocks'
 import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
@@ -23,6 +23,20 @@ const host = ref<HTMLElement>()
 const lock = new Compartment()
 let editor: EditorView | undefined
 const picker = ref<HTMLInputElement>()
+const openGallery = inject<() => void>('openImageLibrary')!
+function insertGalleryImage(url: string) {
+  if (!editor || editor.state.readOnly) return
+  const { from, to } = editor.state.selection.main
+  const alt = editor.state.sliceDoc(from, to).replace(/[\[\]\\\r\n]/g, '') || '图片'
+  const insert = '![' + alt + '](' + url + ')\n'
+  editor.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length },
+    userEvent: 'input.image', scrollIntoView: true })
+  editor.focus()
+}
+function browseImages() {
+  openGallery()
+  return true
+}
 const uploadStatus = ref('')
 const uploads = new Set<{ pos: number, controller: AbortController }>()
 function chooseImage() {
@@ -89,6 +103,7 @@ const inlineTools = [
 const tools = [
   ...inlineTools,
   { label: '上传本地图片', icon: ImageUp, run: chooseImage },
+  { label: '从图库插入', icon: Images, run: browseImages },
   { label: '无序列表', icon: List, run: formatBlock('bullet') },
   { label: '有序列表', icon: ListOrdered, run: formatBlock('ordered') },
   { label: '任务列表', icon: ListChecks, run: formatBlock('task') },
@@ -143,6 +158,7 @@ function dismissTools() {
 function applyFormat(command: (view: EditorView) => boolean) {
   if (!editor || props.readonly) return
   command(editor)
+  if (command === browseImages) return
   editor.focus()
   if (command === insertLink || command === insertImage) {
     dismissed = true
@@ -169,7 +185,7 @@ function toggleTask(index: number) {
     userEvent: 'input.task',
   })
 }
-defineExpose({ focus: () => editor?.focus(), line, jump, toggleTask })
+defineExpose({ focus: () => editor?.focus(), line, jump, toggleTask, insertGalleryImage })
 
 class CodeHeader extends WidgetType {
   constructor(readonly language: string, readonly start: number, readonly end: number) { super() }
@@ -221,16 +237,26 @@ class ListFold extends WidgetType {
   }
 }
 
+const descriptionDialog = ref<HTMLDialogElement>()
+const alternative = ref('')
+const caption = ref('')
+let applyDescription: (() => void) | undefined
+function saveDescription() {
+  applyDescription?.()
+  descriptionDialog.value?.close()
+  editor?.focus()
+}
 class ImagePreview extends WidgetType {
-  constructor(readonly src: string, readonly alt: string) { super() }
-  eq(other: ImagePreview) { return this.src === other.src && this.alt === other.alt }
+  constructor(readonly src: string, readonly alt: string, readonly title: string, readonly raw: string) { super() }
+  eq(other: ImagePreview) { return this.raw === other.raw }
   toDOM(view: EditorView) {
     const frame = document.createElement('span')
     frame.className = 'image-frame'
     const { alt, width } = imageSize(this.alt)
     const img = document.createElement('img')
     img.className = 'md-image'
-    img.alt = alt.replace(/\\([\[\]\\])/g, '$1') || '图片'
+    img.alt = alt.replace(/\\([\[\]\\])/g, '$1')
+    img.title = this.title.slice(1, -1).replace(/\\(["'()\\])/g, '$1')
     if (width) img.width = width
     img.draggable = false
     img.loading = 'lazy'
@@ -275,7 +301,30 @@ class ImagePreview extends WidgetType {
           insert: '|' + img.offsetWidth }, userEvent: 'input.resize' })
       }
     }
-    frame.append(img, handle)
+    const edit = document.createElement('button')
+    edit.type = 'button'
+    edit.className = 'image-description'
+    edit.textContent = '编辑说明'
+    edit.onmousedown = event => event.preventDefault()
+    edit.onclick = () => {
+      if (view.state.readOnly) return
+      const from = view.posAtDOM(frame)
+      const doc = view.state.doc
+      alternative.value = img.alt
+      caption.value = img.title
+      applyDescription = () => {
+        if (view.state.readOnly || view.state.doc !== doc) return
+        const label = alternative.value === img.alt ? alt : alternative.value.replace(/[\[\]\\]/g, '\\$&')
+        const suffix = this.alt.slice(alt.length)
+        const title = caption.value === img.title ? this.title :
+          caption.value ? '"' + caption.value.replace(/["\\]/g, '\\$&') + '"' : ''
+        const insert = '![' + label + suffix + '](' + this.src + (title ? ' ' + title : '') + ')'
+        if (insert !== this.raw) view.dispatch({ changes: { from, to: from + this.raw.length, insert },
+          userEvent: 'input.image' })
+      }
+      descriptionDialog.value?.showModal()
+    }
+    frame.append(img, handle, edit)
     return frame
   }
 }
@@ -355,7 +404,9 @@ function decorate(view: EditorView) {
           if ((/^https?:\/\//i.test(src) && URL.canParse(src)) ||
               /^\/api\/library\/images\/\d+\/[\da-f-]{36}\/[\da-f-]{36}(\.(png|jpeg|gif|webp)){1,2}$/.test(src)) {
             const alt = state.sliceDoc(from + 2, end.from)
-            ranges.push(Decoration.replace({ widget: new ImagePreview(src, alt) }).range(from, to))
+            const title = node.getChild('LinkTitle')
+            const widget = new ImagePreview(src, alt, title ? state.sliceDoc(title.from, title.to) : '', state.sliceDoc(from, to))
+            ranges.push(Decoration.replace({ widget }).range(from, to))
           }
         }
         return false
@@ -532,6 +583,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <Teleport to="body">
+    <dialog ref="descriptionDialog" class="description" aria-label="编辑图片说明" @keydown.stop @close="applyDescription = undefined">
+      <form @submit.prevent="saveDescription">
+        <strong>编辑图片说明</strong>
+        <label>替代文字<input v-model="alternative" placeholder="描述图片内容，供读屏或加载失败时使用" /></label>
+        <label>图片说明<input v-model="caption" placeholder="悬停和查看大图时显示" /></label>
+        <small>仅修改正文中这一次图片引用。</small>
+        <footer>
+          <button type="button" @click="descriptionDialog?.close()">取消</button>
+          <button>确定</button>
+        </footer>
+      </form>
+    </dialog>
+  </Teleport>
   <div class="format-bar" role="group" aria-label="正文格式">
     <input ref="picker" hidden type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp"
       @change="picker?.files?.length && addImages(picker.files)" />
@@ -623,6 +688,17 @@ onBeforeUnmount(() => {
 .live :deep(.md-strike) { text-decoration: line-through; }
 .live :deep(.md-link) { color: var(--accent); text-decoration: underline; }
 .live :deep(.image-frame) { display: inline-block; position: relative; max-width: 100%; vertical-align: middle; }
+.live :deep(.image-description) { position: absolute; top: 4px; right: 4px; opacity: 0; pointer-events: none; white-space: nowrap; background: var(--bg); color: var(--ink); font: 12px/1.6 var(--sans); padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
+.live :deep(.image-frame:is(:hover,:focus-within) .image-description) { opacity: 1; pointer-events: auto; }
+.description { margin: auto; width: min(400px, 92vw); padding: 22px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; }
+.description::backdrop { background: #1116; }
+.description form, .description label { display: grid; gap: 12px; }
+.description label { gap: 5px; font-size: 14px; }
+.description small { color: var(--muted); }
+.description footer { display: flex; justify-content: flex-end; gap: 8px; }
+.description input, .description button { color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: inherit; min-width: 0; }
+.description button { cursor: pointer; }
+.description button:last-child { color: var(--accent); background: var(--accent-soft); }
 .live :deep(.md-image) { display: block; max-width: 100%; height: auto; cursor: text; }
 .live :deep(.image-resize) { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: ew-resize; touch-action: none; }
 .live :deep(.image-frame:is(:hover,.resizing) .image-resize) { border: 3px solid var(--accent); border-width: 0 3px 3px 0; background: var(--bg); border-radius: 4px; }

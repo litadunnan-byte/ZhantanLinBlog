@@ -21,8 +21,10 @@ import static org.springframework.http.HttpStatus.*;
 
 @RestController
 @Profile("mysql")
-@RequestMapping("/api/library/images/{owner}/{article}")
+@RequestMapping("/api/library/images")
 class PrivateImageController {
+    private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile(
+            "[0-9a-f-]{36}([.](png|jpeg|gif|webp)){1,2}");
     private static final int LIMIT = 10 * 1024 * 1024;
     private final Path root;
 
@@ -63,7 +65,45 @@ class PrivateImageController {
         throw new ResponseStatusException(UNSUPPORTED_MEDIA_TYPE);
     }
 
-    @PostMapping(consumes = "application/octet-stream")
+    record Item(String url, long size, long modifiedAt) {}
+
+    @GetMapping
+    @Access(roles = {ADMIN, AUTHOR})
+    public ResponseEntity<List<Item>> gallery(@RequestAttribute("currentAccount") AccountService.Account account,
+                                              @RequestParam long accountId) throws IOException {
+        if (account.id() != accountId) throw new ResponseStatusException(FORBIDDEN);
+        Path parent = root.resolve(Long.toString(accountId));
+        List<Item> items = new ArrayList<>();
+        if (Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) {
+            try (var dirs = Files.newDirectoryStream(parent)) {
+                for (Path dir : dirs) {
+                    String article = dir.getFileName().toString();
+                    if (!article.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+                            || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) continue;
+                    Map<String, Item> group = new HashMap<>();
+                    try (var files = Files.newDirectoryStream(dir)) {
+                        for (Path file : files) {
+                            String name = file.getFileName().toString();
+                            if (!NAME.matcher(name).matches()) continue;
+                            var attr = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class,
+                                    LinkOption.NOFOLLOW_LINKS);
+                            if (attr.isRegularFile()) group.put(name, new Item(
+                                    "/api/library/images/" + accountId + "/" + article + "/" + name,
+                                    attr.size(), attr.lastModifiedTime().toMillis()));
+                        }
+                    }
+                    for (String name : List.copyOf(group.keySet())) {
+                        if (name.lastIndexOf('.') > 36) group.remove(name.substring(0, name.lastIndexOf('.')));
+                    }
+                    items.addAll(group.values());
+                }
+            }
+        }
+        items.sort(Comparator.comparingLong(Item::modifiedAt).reversed().thenComparing(Item::url));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(items);
+    }
+
+    @PostMapping(value = "/{owner}/{article}", consumes = "application/octet-stream")
     @Access(roles = {ADMIN, AUTHOR})
     public Map<String, String> upload(@RequestAttribute("currentAccount") AccountService.Account account,
                                       @PathVariable long owner, @PathVariable UUID article,
@@ -75,7 +115,7 @@ class PrivateImageController {
         return store(dir, owner, article, bytes, null);
     }
 
-    @PostMapping(consumes = "multipart/form-data")
+    @PostMapping(value = "/{owner}/{article}", consumes = "multipart/form-data")
     @Access(roles = {ADMIN, AUTHOR})
     public Map<String, String> pair(@RequestAttribute("currentAccount") AccountService.Account account,
                                     @PathVariable long owner, @PathVariable UUID article,
@@ -105,13 +145,13 @@ class PrivateImageController {
         return Map.of("url", "/api/library/images/" + owner + "/" + article + "/" + name);
     }
 
-    @GetMapping("/{name}")
+    @GetMapping("/{owner}/{article}/{name}")
     @Access(roles = {ADMIN, AUTHOR})
     public ResponseEntity<byte[]> read(@RequestAttribute("currentAccount") AccountService.Account account,
                                         @PathVariable long owner, @PathVariable UUID article,
                                         @PathVariable String name) throws IOException {
         Path dir = folder(account, owner, article);
-        if (!name.matches("[0-9a-f-]{36}([.](png|jpeg|gif|webp)){1,2}")) throw new ResponseStatusException(NOT_FOUND);
+        if (!NAME.matcher(name).matches()) throw new ResponseStatusException(NOT_FOUND);
         Path file = dir.resolve(name);
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new ResponseStatusException(NOT_FOUND);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
