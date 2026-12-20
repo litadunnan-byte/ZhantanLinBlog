@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import MarkdownIt from 'markdown-it'
 import { withMath } from '../lib/mathRenderer'
+import { drawDiagrams } from '../lib/diagrams'
 import { applyImageWidth } from '../lib/imageWidth'
 import tasks from 'markdown-it-task-lists'
 import DOMPurify from 'dompurify'
@@ -101,10 +102,15 @@ watch([host, () => props.body], ([element, body]) => {
       const block = document.createElement('div')
       block.className = 'note-code-block'
       const pre = code.parentElement!
+      if (language.toLowerCase() === 'mermaid') {
+        pre.className = 'diagram'
+        continue
+      }
       pre.replaceWith(block)
       block.append(codeHeader(language, () => (code.textContent ?? '').replace(/\n$/, '')), pre)
     }
     element.replaceChildren(fragment)
+    void drawDiagrams(element)
   }
 }, { flush: 'post' })
 </script>

@@ -14,6 +14,21 @@ for (const doc of ['https://example.org/', '/usr/bin', '普通正文/', '    /co
   test('保留原文 ' + doc, () => assert.equal(query(doc), null))
 }
 
+test('Mermaid 图表命令插入可直接替换的流程图示例', () => {
+  const doc = '/mermaid'
+  const result = query(doc)
+  const item = result.options[0]
+  assert.equal(query('/图表').options[0], item)
+  let change
+  item.apply({ state: EditorState.create({ doc }), dispatch: spec => { change = spec } }, item, 0, doc.length)
+  const { insert } = change.changes
+  const { anchor, head } = change.selection
+  assert.equal(insert.slice(0, anchor), '```mermaid\n')
+  assert.match(insert.slice(anchor, head), /^flowchart LR/)
+  assert.equal(insert.slice(head), '\n```\n')
+  assert.equal(query('~~~mermaid\n/mermaid'), null)
+})
+
 test('只读和行中不弹出', () => {
   assert.equal(query('/', 1, true), null)
   assert.equal(query('/hello', 1), null)

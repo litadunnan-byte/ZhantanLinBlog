@@ -50,7 +50,7 @@ function highlighted(range: string, line: number) {
 md.renderer.rules.fence = (tokens, i) => {
   const { content, info } = tokens[i]
   const lang = info.trim().split(/[\s{[]/)[0]
-  if (lang === 'mermaid') return '<pre class="diagram">' + escape(content) + '</pre>'
+  if (lang.toLowerCase() === 'mermaid') return '<pre class="diagram">' + escape(content) + '</pre>'
   const label = info.match(/\[([^\]]+)\]/)?.[1] || ''
   const range = info.match(/\{([\d,\s-]+)\}/)?.[1] || ''
   const lines = content.replace(/\n$/, '').split('\n')
@@ -107,18 +107,4 @@ export function renderMarkdown(body: string, posts: PublicPost[]) {
   return fragment
 }
 
-let diagramId = 0
-export async function drawDiagrams(host: HTMLElement) {
-  const nodes = host.querySelectorAll<HTMLElement>('pre.diagram')
-  if (!nodes.length) return
-  const { default: mermaid } = await import('mermaid')
-  mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true })
-  for (const el of nodes) {
-    try {
-      const { svg } = await mermaid.render('diagram-' + ++diagramId, el.textContent || '')
-      el.innerHTML = DOMPurify.sanitize(svg)
-    } catch {
-      el.title = '图表解析失败，显示源码'
-    }
-  }
-}
+export { drawDiagrams } from './diagrams'

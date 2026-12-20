@@ -6,9 +6,39 @@ import DOMPurify from 'dompurify'
 import { tableCells } from './markdownKeys'
 import { applyImageWidth } from './imageWidth'
 import { withMath } from './mathRenderer'
+import { drawDiagram } from './diagrams'
+import type { SyntaxNode } from '@lezer/common'
 
 const markdown = withMath(new MarkdownIt({ html: false }))
 const focus = StateEffect.define<boolean>()
+
+export function isDiagram(state: EditorState, node: SyntaxNode) {
+  const info = node.getChild('CodeInfo')
+  return !!info && /^mermaid(?:\s|$)/i.test(state.sliceDoc(info.from, info.to)) &&
+    node.getChildren('CodeMark').length === 2
+}
+
+class DiagramPreview extends WidgetType {
+  constructor(readonly source: string) { super() }
+  eq(other: DiagramPreview) { return this.source === other.source }
+  toDOM(view: EditorView) {
+    const box = document.createElement('pre')
+    box.className = 'diagram'
+    box.title = '点击编辑 Mermaid 源码'
+    box.onmousedown = event => {
+      if (event.button !== 0) return
+      event.preventDefault()
+      const line = view.state.doc.lineAt(view.posAtDOM(box))
+      // 首次点击时编辑器可能尚未聚焦，先在同一次事务中展开源码并定位。
+      view.dispatch({ effects: focus.of(true), selection: { anchor: line.to + 1 }, scrollIntoView: true })
+      view.focus()
+    }
+    void drawDiagram(box, this.source).then(() => {
+      if (box.isConnected) view.requestMeasure()
+    })
+    return box
+  }
+}
 
 export class MathPreview extends WidgetType {
   constructor(readonly text: string, readonly block: boolean) { super() }
@@ -64,12 +94,14 @@ class TablePreview extends WidgetType {
 function previews(state: EditorState, focused: boolean) {
   const ranges: Range<Decoration>[] = []
   syntaxTree(state).iterate({
-    enter({ name, from, to }) {
+    enter({ name, from, to, node }) {
       if (name === 'Document') return
-      if ((name === 'Table' || name === 'DisplayMath') &&
+      if ((name === 'Table' || name === 'DisplayMath' || (name === 'FencedCode' && isDiagram(state, node))) &&
           !(focused && state.selection.ranges.some(r => r.from <= to && r.to >= from))) {
         const text = state.sliceDoc(from, to)
-        const widget = name === 'Table' ? new TablePreview(text) : new MathPreview(text, true)
+        const widget = name === 'Table' ? new TablePreview(text)
+          : name === 'DisplayMath' ? new MathPreview(text, true)
+          : new DiagramPreview(text.split('\n').slice(1, -1).join('\n'))
         ranges.push(Decoration.replace({ widget, block: true }).range(from, to))
       }
       return false

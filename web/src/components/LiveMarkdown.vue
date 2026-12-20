@@ -15,7 +15,7 @@ import { codeHeader } from '../lib/codeHeader'
 import { deletePair, pairHandler } from '../lib/markdownPairs'
 import { documentSearch, markdownShortcuts, toggleEmphasis } from '../lib/markdownShortcuts'
 import { insertTable, slashCommands } from '../lib/slashCommands'
-import { blockPreview, MathPreview } from '../lib/blockPreview'
+import { blockPreview, isDiagram, MathPreview } from '../lib/blockPreview'
 import { mathSyntax } from '../lib/mathSyntax'
 import { imageSize } from '../lib/imageWidth'
 
@@ -486,6 +486,7 @@ function decorate(view: EditorView) {
         }
       } else if (name === 'FencedCode') {
         const active = selected(from, to)
+        if (!active && node.parent?.name === 'Document' && isDiagram(state, node)) return false
         const last = state.doc.lineAt(to)
         const begin = Math.max(line.number, state.doc.lineAt(viewport.from).number)
         const end = Math.min(last.number, state.doc.lineAt(viewport.to).number)

@@ -34,6 +34,7 @@ const entries: Entry[] = [
   { label: '任务列表', keyword: 'todo', before: '- [ ] ' },
   { label: '引用', keyword: 'quote', before: '> ' },
   table,
+  { label: 'Mermaid 图表', keyword: 'mermaid', before: '```mermaid\n', placeholder: 'flowchart LR\n  A[开始] --> B[结束]', after: '\n```\n' },
   { label: '行内公式', keyword: 'math', before: '$', placeholder: 'x^2', after: '$' },
   { label: '块级公式', keyword: 'formula', before: '$$\n', placeholder: 'x^2', after: '\n$$\n' },
   { label: '代码块', keyword: 'code', before: '```\n', after: '\n```' },

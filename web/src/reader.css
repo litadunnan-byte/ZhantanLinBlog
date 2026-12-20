@@ -34,6 +34,10 @@ main.reading { width: min(1360px, calc(100% - 48px)); padding-top: 28px; }
 .prose a { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 4px; }
 .prose img { max-width: 100%; height: auto; margin: 20px auto; border-radius: 6px; }
 .prose table, .prose .katex-display, .diagram { display: block; overflow: auto; }
+.diagram { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); font: 14px/1.6 monospace; }
+.diagram > svg { display: block; margin: auto; background: white; border-radius: 4px; }
+.diagram > strong { display: block; color: #c34d44; margin-bottom: 6px; }
+.live .diagram { cursor: text; }
 .prose table { border-collapse: collapse; }
 .prose :is(th,td) { padding: 6px 12px; border: 1px solid var(--line); }
 .prose :is(blockquote,.tip,.info,.warning,.danger,.markdown-alert,.embed) {
