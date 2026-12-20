@@ -516,16 +516,21 @@ const editors = shallowReactive(new Map<number, InstanceType<typeof DraftEditor>
 const currentEditor = computed(() => editors.get(draftFor(selected.value)?.id ?? -1))
 const gallery = ref<InstanceType<typeof ImageLibrary>>()
 function openGallery() {
-  const documents = new Map(notes.value.map(note => [note.source, note.body]))
-  const covers = new Map(notes.value.map(note => [note.source, note.cover]))
+  gallery.value?.open()
+}
+async function galleryDrafts() {
+  const local = await cache.pending(true)
+  const documents = local.map(draft => ({ path: draft.source || draft.title || '未命名', body: draft.body, cover: draft.cover, active: false }))
   for (const draft of drafts.value) {
     const editor = editors.get(draft.id)
-    if (editor) {
-      documents.set(draft.path, editor.body)
-      covers.set(draft.path, editor.cover)
-    }
+    if (editor && draft.dirty) documents.unshift({ path: draft.path, body: editor.body, cover: editor.cover, active: true })
   }
-  gallery.value?.open(documents, covers)
+  return documents
+}
+function jumpImageReference(path: string) {
+  const note = bySource.value.get(path)
+  if (note) open(note)
+  else if (draftFor(path)) selectTab(path)
 }
 provide('openImageLibrary', openGallery)
 const backlinks = computed(() => indexBacklinks(notes.value))
@@ -1378,6 +1383,7 @@ onUnmounted(() => {
     </dialog>
     <LibraryTrash ref="bin" :reload="load" />
     <ImageLibrary ref="gallery" :owner="accountId" :can-insert="!!currentEditor && !currentEditor.reading"
+      :drafts="galleryDrafts" @jump="jumpImageReference"
       @insert="currentEditor?.textField?.insertGalleryImage($event)" />
     <dialog ref="trashDialog" aria-labelledby="trash-title" @cancel="renaming && $event.preventDefault()">
       <form @submit.prevent="moveToTrash">

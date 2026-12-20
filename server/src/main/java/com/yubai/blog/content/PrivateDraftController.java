@@ -146,7 +146,7 @@ class PrivateDraftController {
         return parent;
     }
 
-    private Path trashBin(AccountService.Account user) throws IOException {
+    Path trashBin(AccountService.Account user) throws IOException {
         return authorDirectory(authorDirectory(properties.resolvedContentDir().toRealPath(), ".trash"),
                 Long.toString(user.id()));
     }

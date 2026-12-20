@@ -628,6 +628,61 @@ class AccountIntegrationTest {
     }
 
     @Test
+    void cleanupRechecksAllReferencesBeforeDeletingPairs(@Autowired MockMvc mvc) throws Exception {
+        long id = admin();
+        var session = new MockHttpSession();
+        session.setAttribute("accountId", id);
+        session.setAttribute("version", accounts.activeAccount(id).orElseThrow().sessionVersion());
+        String article = UUID.randomUUID().toString();
+        var dir = Files.createDirectories(directory.resolve(".media/" + id + "/" + article));
+        String base = "/api/library/images/" + id + "/" + article + "/";
+        String original = UUID.randomUUID() + ".png";
+        String derived = original + ".webp";
+        String single = UUID.randomUUID() + ".png";
+        for (var name : java.util.List.of(original, derived, single)) Files.writeString(dir.resolve(name), "fixture");
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var gallery = "/api/library/images?accountId=" + id;
+        var list = mapper.readTree(mvc.perform(get(gallery).session(session)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray());
+        var selected = mapper.createArrayNode();
+        for (var item : list) {
+            if (item.get("url").asText().startsWith(base)) {
+                ((com.fasterxml.jackson.databind.node.ObjectNode) item).remove("references");
+                selected.add(item);
+            }
+        }
+        assertThat(selected.size()).isEqualTo(2);
+        String cleanup = "/api/library/images/cleanup";
+        String payload = mapper.writeValueAsString(java.util.Map.of("accountId", id, "items", selected, "confirmation", "永久删除"));
+        var note = directory.resolve(article + ".md");
+        var trash = Files.createDirectories(directory.resolve(".trash/" + id + "/" + UUID.randomUUID()));
+        Files.writeString(trash.resolve("entry.json"), "{\"path\":\"protected.md\",\"deletedAt\":\"2026-01-01\"}");
+        Files.writeString(trash.resolve("original"), "![x](" + base + original + ")");
+        for (String text : java.util.List.of("no live reference", "---\ncover: " + base + derived + "\n---\n",
+                "---\nvisibility: public\n---\n![x](" + base + single + ")")) {
+            Files.writeString(note, text);
+            mvc.perform(post(cleanup).session(session).header("X-Blog-Request","1")
+                    .contentType("application/json").content(payload)).andExpect(status().isConflict());
+            assertThat(dir.resolve(single)).exists();
+            assertThat(dir.resolve(derived)).exists();
+            assertThat(dir.resolve(original)).exists();
+            Files.writeString(trash.resolve("original"), "no reference");
+        }
+        Files.writeString(note, "~~~\n![example](" + base + single + ")\n~~~");
+        mvc.perform(post(cleanup).session(session).header("X-Blog-Request","1")
+                .contentType("application/json").content(payload.replace("永久删除", ""))).andExpect(status().isBadRequest());
+        mvc.perform(post(cleanup).session(session).header("X-Blog-Request","1")
+                .contentType("application/json").content(payload)).andExpect(status().isNoContent());
+        assertThat(dir.resolve(single)).doesNotExist();
+        assertThat(dir.resolve(derived)).doesNotExist();
+        assertThat(dir.resolve(original)).doesNotExist();
+        Files.delete(trash.resolve("original"));
+        Files.delete(trash.resolve("entry.json"));
+        Files.delete(trash);
+        Files.delete(note);
+    }
+
+    @Test
     void privateImages(@Autowired MockMvc mvc) throws Exception {
         long id = admin();
         var session = new MockHttpSession();

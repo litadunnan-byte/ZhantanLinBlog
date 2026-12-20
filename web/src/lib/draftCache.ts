@@ -82,7 +82,7 @@ export function createDraftCache(owner: number, unavailable: () => void) {
       if (!draft && versions.get(id) === version) release(id)
     } catch { unavailable() }
   }
-  async function pending() {
+  async function pending(includeActive = false) {
     const [db, key] = await connect()
     const rows = await new Promise<RecordData[]>((resolve, reject) => {
       const request = db.transaction('drafts').objectStore('drafts').index('owner').getAll(owner)
@@ -92,11 +92,14 @@ export function createDraftCache(owner: number, unavailable: () => void) {
     const active = await navigator.locks?.query()
     const drafts: LocalDraft[] = []
     for (const { id, iv, data } of rows) {
-      if (active?.held?.some(lock => lock.name === lockName(id))) continue
+      if (!includeActive && active?.held?.some(lock => lock.name === lockName(id))) continue
       try {
         const bytes = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(id) }, key, data)
         drafts.push(JSON.parse(new TextDecoder().decode(bytes)))
-      } catch { unavailable() }
+      } catch (error) {
+        unavailable()
+        if (includeActive) throw error
+      }
     }
     return drafts.sort((a, b) => b.time - a.time)
   }
