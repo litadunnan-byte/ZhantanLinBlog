@@ -1,3 +1,30 @@
+export async function downloadImage(src: string, signal: AbortSignal) {
+  const response = await fetch(src, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+    credentials: 'omit', referrerPolicy: 'no-referrer', mode: 'cors',
+  })
+  if (!response.ok || !response.body) throw new Error('图片站未返回可用的图片。')
+  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? ''
+  const reader = response.body.getReader()
+  const limit = 10 * 1024 * 1024
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let size = 0
+  try {
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(type)) throw new Error('仅支持 PNG、JPEG、GIF 和 WebP 图片。')
+    if (Number(response.headers.get('content-length')) > limit) throw new Error('单张图片不能超过 10 MB。')
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > limit) throw new Error('单张图片不能超过 10 MB。')
+      chunks.push(value)
+    }
+    return new File(chunks, 'image', { type })
+  } finally {
+    void reader.cancel().catch(() => {})
+  }
+}
+
 export type ImageOptions = { mode: 'original' | 'compress' | 'webp', quality: number, keep: boolean }
 
 export function imageOptions(owner: number): ImageOptions {

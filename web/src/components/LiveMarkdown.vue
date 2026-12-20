@@ -5,7 +5,7 @@ import { Decoration, EditorView, WidgetType, keymap, placeholder, ViewPlugin, ty
 import { defaultKeymap, history, historyKeymap, undo, redo, undoDepth, redoDepth } from '@codemirror/commands'
 import { Bold, Italic, Strikethrough, Code, Link2, List, ListOrdered, ListChecks, TextQuote, Undo2, Redo2 } from 'lucide-vue-next'
 import { ImagePlus, ImageUp, Images, SquareCode } from 'lucide-vue-next'
-import { imageBody, imageOptions } from '../lib/imageUpload'
+import { downloadImage, imageBody, imageOptions } from '../lib/imageUpload'
 import { formatBlock, insertImage, insertLink, toggleCodeBlock } from '../lib/markdownBlocks'
 import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
@@ -44,6 +44,23 @@ function chooseImage() {
   return true
 }
 const uploading = ref(false)
+async function uploadFile(file: File, path: string, preferences: ReturnType<typeof imageOptions>, signal: AbortSignal): Promise<string> {
+  if (!props.mediaId) throw new Error('无法获取图片目录，请刷新后重试。')
+  if (file.size > 10 * 1024 * 1024) throw new Error('单张图片不能超过 10 MB。')
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error('请选择 PNG、JPEG、GIF 或 WebP 图片。')
+  const body = await imageBody(file, preferences)
+  const headers = new Headers({ 'X-Blog-Request': '1' })
+  if (body instanceof Blob) headers.set('Content-Type', 'application/octet-stream')
+  const response = await fetch(path, {
+    method: 'POST', body, headers, signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+  })
+  if (response.status === 413) throw new Error('图片超过 10 MB 或 4000 万像素。')
+  if (response.status === 415) throw new Error('图片格式不支持或文件损坏。')
+  if (!response.ok) throw new Error('图片上传失败，请检查登录状态后重试。')
+  const { url } = await response.json()
+  if (!url?.startsWith(path + '/')) throw new Error('未取得图片地址。')
+  return url
+}
 async function addImages(files: FileList, pos?: number) {
   const view = editor
   if (!view || props.readonly || !files.length) return
@@ -57,21 +74,8 @@ async function addImages(files: FileList, pos?: number) {
   uploadStatus.value = ''
   try {
     for (const file of batch) {
-      if (!props.mediaId) throw new Error('无法获取图片目录，请刷新后重试。')
-      if (file.size > 10 * 1024 * 1024) throw new Error('单张图片不能超过 10 MB。')
-      if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error('请选择 PNG、JPEG、GIF 或 WebP 图片。')
-      const body = await imageBody(file, preferences)
-      const headers = new Headers({ 'X-Blog-Request': '1' })
-      if (body instanceof Blob) headers.set('Content-Type', 'application/octet-stream')
-      const response = await fetch(path, {
-        method: 'POST', body, headers, signal: AbortSignal.any([job.controller.signal, AbortSignal.timeout(60000)]),
-      })
-      if (response.status === 413) throw new Error('图片超过 10 MB 或 4000 万像素。')
-      if (response.status === 415) throw new Error('图片格式不支持或文件损坏。')
-      if (!response.ok) throw new Error('图片上传失败，请检查登录状态后重试。')
-      const { url } = await response.json()
+      const url = await uploadFile(file, path, preferences, job.controller.signal)
       if (job.controller.signal.aborted || view.state.readOnly) return
-      if (!url?.startsWith(path + '/')) throw new Error('未取得图片地址。')
       const label = file.name.replace(/\.[^.]+$/, '').replace(/[\[\]\\\r\n]/g, '') || '图片'
       const insert = '![' + label + '](' + url + ')\n'
       const at = job.pos
@@ -241,11 +245,40 @@ const descriptionDialog = ref<HTMLDialogElement>()
 const alternative = ref('')
 const caption = ref('')
 const asCover = ref(false)
-let applyDescription: (() => void) | undefined
-function saveDescription() {
-  applyDescription?.()
-  descriptionDialog.value?.close()
-  editor?.focus()
+const remote = ref('')
+const transfer = ref(false)
+const transferring = ref(false)
+const transferError = ref('')
+const replacement = ref<HTMLInputElement>()
+let controller: AbortController | undefined
+let applyDescription: ((url?: string) => void) | undefined
+function cancelDescription() {
+  controller?.abort()
+  controller = undefined
+  transferring.value = false
+  applyDescription = undefined
+}
+async function saveDescription() {
+  if (transferring.value) return
+  const task = controller = new AbortController()
+  let url: string | undefined
+  try {
+    if (remote.value && transfer.value) {
+      transferring.value = true
+      const file = replacement.value?.files?.[0] ?? await downloadImage(remote.value, task.signal)
+      url = await uploadFile(file, '/api/library/images/' + props.owner + '/' + props.mediaId,
+        imageOptions(props.owner), task.signal)
+    }
+    if (task.signal.aborted || !descriptionDialog.value?.open) return
+    applyDescription?.(url)
+    descriptionDialog.value.close()
+    editor?.focus()
+  } catch (error) {
+    if (!task.signal.aborted) transferError.value = error instanceof Error && error.message.endsWith('。')
+      ? error.message : '无法读取或转存图片，请检查网络或图片站的跨域限制。'
+  } finally {
+    if (controller === task) transferring.value = false
+  }
 }
 class ImagePreview extends WidgetType {
   constructor(readonly src: string, readonly alt: string, readonly title: string, readonly raw: string) { super() }
@@ -314,15 +347,19 @@ class ImagePreview extends WidgetType {
       alternative.value = img.alt
       caption.value = img.title
       asCover.value = props.cover === this.src
-      applyDescription = () => {
-        if (view.state.readOnly || view.state.doc !== doc) return
-        if (asCover.value !== (props.cover === this.src)) emit('update:cover', asCover.value ? this.src : '')
-        if (alternative.value === img.alt && caption.value === img.title) return
+      remote.value = /^https?:\/\//i.test(this.src) ? this.src : ''
+      transfer.value = false
+      transferError.value = ''
+      applyDescription = (url = this.src) => {
+        if (view.state.readOnly || view.state.doc !== doc) throw new Error('正文已更改，请关闭后重新选择图片。')
+        if (asCover.value) emit('update:cover', url)
+        else if (props.cover === this.src) emit('update:cover', '')
+        if (url === this.src && alternative.value === img.alt && caption.value === img.title) return
         const label = alternative.value === img.alt ? alt : alternative.value.replace(/[\[\]\\]/g, '\\$&')
         const suffix = this.alt.slice(alt.length)
         const title = caption.value === img.title ? this.title :
           caption.value ? '"' + caption.value.replace(/["\\]/g, '\\$&') + '"' : ''
-        const insert = '![' + label + suffix + '](' + this.src + (title ? ' ' + title : '') + ')'
+        const insert = '![' + label + suffix + '](' + url + (title ? ' ' + title : '') + ')'
         if (insert !== this.raw) view.dispatch({ changes: { from, to: from + this.raw.length, insert },
           userEvent: 'input.image' })
       }
@@ -578,6 +615,7 @@ onMounted(() => {
 })
 watch(() => props.readonly, value => editor?.dispatch({ effects: lock.reconfigure(EditorState.readOnly.of(value)) }))
 onBeforeUnmount(() => {
+  cancelDescription()
   for (const job of uploads) job.controller.abort()
   window.removeEventListener('pointerup', finishSelection)
   window.removeEventListener('pointercancel', finishSelection)
@@ -588,16 +626,26 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <dialog ref="descriptionDialog" class="description" aria-label="编辑图片说明" @keydown.stop @close="applyDescription = undefined">
+    <dialog ref="descriptionDialog" class="description" aria-label="编辑图片说明" @keydown.stop @close="cancelDescription">
       <form @submit.prevent="saveDescription">
         <strong>编辑图片说明</strong>
         <label>替代文字<input v-model="alternative" placeholder="描述图片内容，供读屏或加载失败时使用" /></label>
         <label>图片说明<input v-model="caption" placeholder="悬停和查看大图时显示" /></label>
         <label class="cover-choice"><input v-model="asCover" type="checkbox" />设为文章封面</label>
+        <label v-if="remote" class="cover-choice">
+          <input v-model="transfer" type="checkbox" :disabled="transferring" />转存到私人图库
+        </label>
+        <small v-if="transfer">按图片上传设置处理，仅替换当前引用。若已选为封面，封面同步更新。</small>
+        <template v-if="transfer && transferError">
+          <small role="alert">{{ transferError }} 原链接已保留。</small>
+          <label>也可选择已下载的图片
+            <input ref="replacement" type="file" accept="image/png,image/jpeg,image/gif,image/webp" :disabled="transferring" />
+          </label>
+        </template>
         <small>说明与替代文字仅影响本次引用。封面随笔记保存。</small>
         <footer>
           <button type="button" @click="descriptionDialog?.close()">取消</button>
-          <button>确定</button>
+          <button :disabled="transferring">{{ transferring ? '转存中…' : transfer ? '转存并保存' : '确定' }}</button>
         </footer>
       </form>
     </dialog>
