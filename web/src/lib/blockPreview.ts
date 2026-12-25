@@ -1,15 +1,15 @@
 import { StateEffect, StateField, type EditorState, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
-import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { tableCells } from './markdownKeys'
 import { applyImageWidth } from './imageWidth'
-import { withMath } from './mathRenderer'
+import { createMarkdown } from './createMarkdown'
 import { drawDiagram } from './diagrams'
+import { footnotes, FootnoteList } from './footnotePreview'
 import type { SyntaxNode } from '@lezer/common'
 
-const markdown = withMath(new MarkdownIt({ html: false }))
+const markdown = createMarkdown()
 const focus = StateEffect.define<boolean>()
 
 export function isDiagram(state: EditorState, node: SyntaxNode) {
@@ -66,6 +66,13 @@ class TablePreview extends WidgetType {
     const box = document.createElement('div')
     box.className = 'md-table-preview'
     box.append(DOMPurify.sanitize(markdown.render(this.text), { RETURN_DOM_FRAGMENT: true }) ?? this.text)
+    // Chrome 的输入法会将表格结构间的换行计入相邻编辑行的组词偏移。
+    // 仅清理结构节点的空白，不改动单元格内部的文本。
+    for (const parent of [box, ...box.querySelectorAll('table,thead,tbody,tr')]) {
+      for (const child of [...parent.childNodes]) {
+        if (child.nodeType === Node.TEXT_NODE && !child.textContent?.trim()) child.remove()
+      }
+    }
     box.querySelectorAll('img').forEach(applyImageWidth)
     box.onmousedown = event => {
       if (event.button !== 0) return
@@ -91,13 +98,81 @@ class TablePreview extends WidgetType {
   }
 }
 
+class ContainerPreview extends WidgetType {
+  constructor(readonly text: string) { super() }
+  eq(other: ContainerPreview) { return other.text === this.text }
+  toDOM(view: EditorView) {
+    const box = document.createElement('div')
+    box.className = 'md-container prose'
+    box.append(DOMPurify.sanitize(markdown.render(this.text), { RETURN_DOM_FRAGMENT: true }) ?? this.text)
+    box.querySelectorAll('img').forEach(applyImageWidth)
+    box.addEventListener('toggle', () => view.requestMeasure(), true)
+    box.onmousedown = event => {
+      if (event.button !== 0 || (event.target as Element).closest('summary')) return
+      event.preventDefault()
+      const line = view.state.doc.lineAt(view.posAtDOM(box))
+      const anchor = Math.min(line.to + 1, view.state.doc.length)
+      view.dispatch({ effects: focus.of(true), selection: { anchor }, scrollIntoView: true })
+      view.focus()
+    }
+    box.onclick = event => {
+      if (!(event.target as Element).closest('summary')) event.preventDefault()
+    }
+    return box
+  }
+}
+
+type Region = { from: number, to: number }
+const cached = new WeakMap<EditorState['doc'], Region[]>()
+function containers(state: EditorState) {
+  const doc = state.doc
+  const previous = cached.get(doc)
+  if (previous) return previous
+  const result: Region[] = []
+  cached.set(doc, result)
+  const text = doc.toString()
+  if (!/^ {0,3}(?::::|>\s*\[!)/m.test(text)) return result
+  const tokens: ReturnType<typeof markdown.parse> = []
+  markdown.block.parse(text, markdown, {}, tokens)
+  for (const token of tokens) {
+    if (token.level || !token.map) continue
+    const [start, end] = token.map
+    const line = doc.line(start + 1)
+    if (/^container_(details|tip|warning|danger|info)_open$/.test(token.type)) {
+      if (end < doc.lines && /^:{3,}\s*$/.test(doc.line(end + 1).text.trim()))
+        result.push({ from: line.from, to: doc.line(end + 1).to })
+    } else if (token.type === 'blockquote_open' && /^>\s*\[!(note|tip|important|warning|caution)\]/i.test(line.text.trim())) {
+      result.push({ from: line.from, to: doc.line(end).to })
+    }
+  }
+  return result
+}
+
 function previews(state: EditorState, focused: boolean) {
   const ranges: Range<Decoration>[] = []
+  const active = (from: number, to: number) => focused && state.selection.ranges.some(r => r.from <= to && r.to >= from)
+  const blocks = containers(state)
+  const notes = footnotes(state)
+  if (notes.html) {
+    ranges.push(Decoration.widget({ block: true, side: 1, widget: new FootnoteList(notes.html) }).range(state.doc.length))
+    for (const { from, to } of notes.definitions) {
+      if (!active(from, to) && !blocks.some(b => b.from < to && b.to > from))
+        ranges.push(Decoration.replace({ block: true }).range(from, to))
+    }
+  }
+  for (const { from, to } of blocks) {
+    if (!active(from, to)) ranges.push(Decoration.replace({
+      widget: new ContainerPreview(state.sliceDoc(from, to)), block: true,
+    }).range(from, to))
+  }
+  let index = 0
   syntaxTree(state).iterate({
     enter({ name, from, to, node }) {
       if (name === 'Document') return
+      while (index < blocks.length && blocks[index].to <= from) index++
+      if (index < blocks.length && blocks[index].from < to && !active(blocks[index].from, blocks[index].to)) return false
       if ((name === 'Table' || name === 'DisplayMath' || (name === 'FencedCode' && isDiagram(state, node))) &&
-          !(focused && state.selection.ranges.some(r => r.from <= to && r.to >= from))) {
+          !active(from, to)) {
         const text = state.sliceDoc(from, to)
         const widget = name === 'Table' ? new TablePreview(text)
           : name === 'DisplayMath' ? new MathPreview(text, true)
@@ -107,7 +182,7 @@ function previews(state: EditorState, focused: boolean) {
       return false
     },
   })
-  return { focused, decorations: Decoration.set(ranges) }
+  return { focused, decorations: Decoration.set(ranges, true) }
 }
 
 // 跨行替换需要在 CodeMirror 计算视口之前提供。

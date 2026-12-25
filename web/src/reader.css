@@ -45,6 +45,12 @@ main.reading { width: min(1360px, calc(100% - 48px)); padding-top: 28px; }
 }
 .prose .warning { border-color: #d59833; }
 .prose .danger { border-color: #d85151; }
+.prose mark { background: #e4b73655; color: inherit; border-radius: 2px; }
+.prose :is(.markdown-alert-warning,.markdown-alert-important) { border-color: #d59833; }
+.prose .markdown-alert-caution { border-color: #d85151; }
+.prose details { padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px; margin: 12px 0; }
+.prose .footnotes { font-size: .9em; color: var(--muted); }
+.prose :is(.footnote-ref,.footnote-item):focus { outline: 2px solid var(--accent); outline-offset: 3px; }
 .prose :is(summary,.markdown-alert-title) { font-weight: 600; cursor: pointer; }
 .prose .markdown-alert-title svg { display: inline; margin-right: 6px; }
 .prose code { font: .88em/1.7 var(--mono); background: var(--surface); padding: .15em .32em; }

@@ -3,11 +3,12 @@ import { EditorSelection, EditorState, type StateCommand } from '@codemirror/sta
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import type { EditorView, KeyBinding } from '@codemirror/view'
 
-export function toggleEmphasis(marker: '*' | '**' | '~~' | '`'): StateCommand {
+export function toggleEmphasis(marker: '*' | '**' | '~~' | '`' | '==' | '^' | '~'): StateCommand {
   return ({ state, dispatch }) => {
     if (state.readOnly) return false
     const size = marker.length
-    const type = { '*': 'Emphasis', '**': 'StrongEmphasis', '~~': 'Strikethrough', '`': 'InlineCode' }[marker]
+    const type = { '*': 'Emphasis', '**': 'StrongEmphasis', '~~': 'Strikethrough', '`': 'InlineCode',
+      '==': 'Highlight', '^': 'Superscript', '~': 'Subscript' }[marker]
     const changes = state.changeByRange(range => {
       const { from, to, anchor, head } = range
       // 同时支持选中完整标记、选中内容，以及光标位于格式内部。

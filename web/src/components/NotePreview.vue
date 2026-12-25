@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import MarkdownIt from 'markdown-it'
-import { withMath } from '../lib/mathRenderer'
+import { createMarkdown } from '../lib/createMarkdown'
 import { drawDiagrams } from '../lib/diagrams'
 import { applyImageWidth } from '../lib/imageWidth'
-import tasks from 'markdown-it-task-lists'
 import DOMPurify from 'dompurify'
 import '../reader.css'
 import { codeHeader } from '../lib/codeHeader'
@@ -21,7 +19,18 @@ function viewImage(event: MouseEvent | KeyboardEvent) {
   event.stopPropagation()
   viewer.value?.open(image, [...host.value.querySelectorAll('img')])
 }
-const renderer = withMath(new MarkdownIt({ html: false, linkify: false }).use(tasks))
+function followFootnote(event: MouseEvent) {
+  const link = (event.target as Element).closest<HTMLAnchorElement>('.footnote-ref a, a.footnote-backref')
+  if (!link || !host.value) return
+  event.preventDefault()
+  const target = host.value.querySelector<HTMLElement>('#' + CSS.escape(link.hash.slice(1)))
+  if (!target) return
+  for (const details of host.value.querySelectorAll('details')) if (details.contains(target)) details.open = true
+  target.scrollIntoView({ block: 'center' })
+  target.tabIndex = -1
+  target.focus({ preventScroll: true })
+}
+const renderer = createMarkdown()
 renderer.renderer.rules.list_item_open = (tokens, i, options, _, self) => {
   const token = tokens[i]
   if (token.map) token.attrSet('data-line', String(token.map[0]))
@@ -116,7 +125,7 @@ watch([host, () => props.body], ([element, body]) => {
 </script>
 
 <template>
-  <div ref="host" class="prose" @click="viewImage" @keydown.enter="viewImage" @keydown.space="viewImage" />
+  <div ref="host" class="prose" @click="followFootnote($event); viewImage($event)" @keydown.enter="viewImage" @keydown.space="viewImage" />
   <Teleport to="body"><ImageViewer ref="viewer" /></Teleport>
 </template>
 

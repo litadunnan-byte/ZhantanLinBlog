@@ -6,7 +6,9 @@ import { defaultKeymap, history, historyKeymap, undo, redo, undoDepth, redoDepth
 import { Bold, Italic, Strikethrough, Code, Link2, List, ListOrdered, ListChecks, TextQuote, Undo2, Redo2 } from 'lucide-vue-next'
 import { ImagePlus, ImageUp, Images, SquareCode, Table2 } from 'lucide-vue-next'
 import { downloadImage, imageBody, imageOptions } from '../lib/imageUpload'
-import { formatBlock, insertImage, insertLink, toggleCodeBlock } from '../lib/markdownBlocks'
+import { formatBlock, insertImage, insertLink, toggleCodeBlock, wrapSelection } from '../lib/markdownBlocks'
+import { Highlighter, Superscript, Subscript, NotepadText, Lightbulb, Info, TriangleAlert, OctagonAlert, ChevronsDownUp, ChevronDown } from 'lucide-vue-next'
+import { tableBoundary } from '../lib/tableBoundary'
 import { codeFolding, foldEffect, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
@@ -17,6 +19,8 @@ import { documentSearch, markdownShortcuts, toggleEmphasis } from '../lib/markdo
 import { insertTable, slashCommands } from '../lib/slashCommands'
 import { blockPreview, isDiagram, MathPreview } from '../lib/blockPreview'
 import { mathSyntax } from '../lib/mathSyntax'
+import { inlineSyntax } from '../lib/inlineSyntax'
+import { footnotes, FootnoteMarker } from '../lib/footnotePreview'
 import { imageSize } from '../lib/imageWidth'
 
 const props = defineProps<{ modelValue: string, readonly: boolean, position?: number, owner: number, mediaId?: string, cover: string }>()
@@ -105,6 +109,33 @@ const inlineTools = [
   { label: '插入链接', icon: Link2, run: insertLink },
   { label: '插入外链图片', icon: ImagePlus, run: insertImage },
 ]
+const selectionTools = [
+  ...inlineTools,
+  { label: '高亮', icon: Highlighter, run: toggleEmphasis('==') },
+]
+const toolGroups = [
+  { label: '上下标', icon: Superscript, options: [
+  { label: '上标', icon: Superscript, run: toggleEmphasis('^') },
+  { label: '下标', icon: Subscript, run: toggleEmphasis('~') },
+  ] },
+  { label: '提示块类型', icon: Lightbulb, options: [
+  { label: '提示块', icon: Lightbulb, run: wrapSelection('tip') },
+  { label: '信息块', icon: Info, run: wrapSelection('info') },
+  { label: '警告块', icon: TriangleAlert, run: wrapSelection('warning') },
+  { label: '危险块', icon: OctagonAlert, run: wrapSelection('danger') },
+  ] },
+]
+const groupOpen = ref('')
+const groupAbove = ref(false)
+function openGroup(event: MouseEvent, label: string) {
+  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  groupAbove.value = bounds.bottom + 170 > window.innerHeight
+  groupOpen.value = label
+}
+const trailingTools = [
+  { label: '折叠内容', icon: ChevronsDownUp, run: wrapSelection('details') },
+  { label: '脚注', icon: NotepadText, run: wrapSelection('footnote') },
+]
 const tools = [
   ...inlineTools,
   { label: '上传本地图片', icon: ImageUp, run: chooseImage },
@@ -117,6 +148,7 @@ const tools = [
 ]
 const floating = ref<HTMLElement>()
 const placement = ref<{ left: string, top: string }>()
+watch(placement, value => { if (!value) groupOpen.value = '' })
 let frame = 0
 let dragging = false
 let dismissed = false
@@ -156,6 +188,10 @@ function finishSelection() {
   scheduleTools()
 }
 function dismissTools() {
+  if (groupOpen.value) {
+    groupOpen.value = ''
+    return true
+  }
   if (!placement.value) return false
   dismissed = true
   placement.value = undefined
@@ -163,6 +199,7 @@ function dismissTools() {
 }
 function applyFormat(command: (view: EditorView) => boolean) {
   if (!editor || props.readonly) return
+  groupOpen.value = ''
   command(editor)
   if (command === browseImages) return
   editor.focus()
@@ -385,6 +422,7 @@ class Marker extends WidgetType {
 }
 
 const styles: Record<string, string> = {
+  Highlight: 'highlight', Superscript: 'sup', Subscript: 'sub',
   StrongEmphasis: 'bold', Emphasis: 'italic', Strikethrough: 'strike', InlineCode: 'code', Link: 'link',
 }
 function decorate(view: EditorView) {
@@ -412,7 +450,13 @@ function decorate(view: EditorView) {
     enter({ name, from, to, node }) {
       const line = state.doc.lineAt(from)
       const here = selected(line.from, line.to)
-      if (name === 'InlineMath') {
+      if (name === 'NoteMarker') {
+        const key = footnotes(state).markers.get(from)
+        const editing = focused && state.selection.ranges.some(r => r.from < to && (r.empty ? r.head >= from : r.to > from))
+        if (key && !editing)
+          ranges.push(Decoration.replace({ widget: new FootnoteMarker(key) }).range(from, to))
+        return false
+      } else if (name === 'InlineMath') {
         if (!selected(from, to)) {
           const widget = new MathPreview(state.sliceDoc(from, to), false)
           ranges.push(Decoration.replace({ widget }).range(from, to))
@@ -481,7 +525,7 @@ function decorate(view: EditorView) {
           }
         } else {
           const delimiter = name === 'InlineCode' ? 'CodeMark'
-            : name === 'Strikethrough' ? 'StrikethroughMark' : 'EmphasisMark'
+            : name === 'StrongEmphasis' ? 'EmphasisMark' : name + 'Mark'
           for (const part of node.getChildren(delimiter)) conceal(part.from, part.to, active)
         }
       } else if (name === 'FencedCode') {
@@ -550,7 +594,7 @@ onMounted(() => {
     parent: host.value,
     doc: props.modelValue,
     extensions: [
-      markdown({ extensions: [GFM, mathSyntax], addKeymap: false }), history(),
+      markdown({ extensions: [GFM, tableBoundary, mathSyntax, inlineSyntax], addKeymap: false }), history(),
       codeFolding({ placeholderDOM: () => document.createElement('span') }),
       pairHandler, documentSearch, slashCommands,
       keymap.of([{ key: 'Escape', run: dismissTools }, { key: 'Backspace', run: deletePair },
@@ -678,7 +722,24 @@ onBeforeUnmount(() => {
     <div ref="host" class="editor-host" @pointerdown="dragging = true; placement = undefined" />
     <div ref="floating" class="selection-tools" role="group" aria-label="选区格式"
       :style="placement ?? { visibility: 'hidden' }" @mousedown.prevent>
-      <button v-for="tool in inlineTools" :key="tool.label" type="button" tabindex="-1"
+      <button v-for="tool in selectionTools" :key="tool.label" type="button" tabindex="-1"
+        :title="tool.label" :aria-label="tool.label" @click="applyFormat(tool.run)">
+        <component :is="tool.icon" :size="16" />
+      </button>
+      <div v-for="group in toolGroups" :key="group.label" class="tool-group"
+        @mouseenter="openGroup($event, group.label)" @mouseleave="groupOpen = ''">
+        <button type="button" tabindex="-1" :aria-label="group.label" aria-haspopup="menu"
+          :aria-expanded="groupOpen === group.label" @click="openGroup($event, group.label)">
+          <component :is="group.icon" :size="16" /><ChevronDown :size="11" />
+        </button>
+        <div v-if="groupOpen === group.label" role="menu" :class="{ above: groupAbove }">
+          <button v-for="option in group.options" :key="option.label" type="button" role="menuitem"
+            tabindex="-1" @click="applyFormat(option.run)">
+            <component :is="option.icon" :size="15" />{{ option.label }}
+          </button>
+        </div>
+      </div>
+      <button v-for="tool in trailingTools" :key="tool.label" type="button" tabindex="-1"
         :title="tool.label" :aria-label="tool.label" @click="applyFormat(tool.run)">
         <component :is="tool.icon" :size="16" />
       </button>
@@ -701,9 +762,14 @@ onBeforeUnmount(() => {
 .live { position: relative; flex: 1; min-height: 0; min-width: 0; margin-left: -20px; }
 .editor-host { height: 100%; }
 .upload-status { position: absolute; top: 0; right: 0; z-index: 2; background: var(--surface); padding: 6px 10px; font-size: 13px; }
-.selection-tools { position: absolute; display: flex; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); box-shadow: 0 3px 14px #0002; color: var(--ink); z-index: 1; }
+.selection-tools { position: absolute; display: flex; flex-wrap: wrap; width: max-content; max-width: 100%; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); box-shadow: 0 3px 14px #0002; color: var(--ink); z-index: 1; }
 .selection-tools button { display: flex; border: 0; padding: 7px; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
 .selection-tools button:hover { background: var(--accent-soft); color: var(--accent); }
+.tool-group { position: relative; }
+.tool-group button { align-items: center; }
+.tool-group [role=menu] { position: absolute; right: 0; top: 100%; z-index: 2; display: grid; min-width: 104px; padding: 4px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); box-shadow: 0 3px 14px #0002; }
+.tool-group [role=menu].above { top: auto; bottom: 100%; }
+.tool-group [role=menuitem] { gap: 8px; font-size: 13px; white-space: nowrap; }
 .live :deep(.cm-editor) { height: 100%; outline: none; }
 .live :deep(.cm-tooltip-autocomplete) { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 6px 22px #0002; padding: 5px; }
 .live :deep(.cm-tooltip-autocomplete > ul) { font: 14px/1.5 var(--sans); min-width: min(230px, 65vw); max-height: min(290px, 40vh); }
@@ -722,7 +788,7 @@ onBeforeUnmount(() => {
 .live :deep(.cm-scroller) { overflow: auto; font: 17px/1.95 var(--sans); }
 .live :deep(.cm-content) { padding: 0 0 12vh 20px; caret-color: var(--accent); }
 .live :deep(.cm-line) { padding: 0; }
-.live :deep(.md-table-preview) { overflow-x: auto; padding-block: 8px; }
+.live :deep(.md-table-preview) { overflow-x: auto; padding-block: 14px; }
 .live :deep(.md-table-preview table) { border-collapse: collapse; min-width: 55%; }
 .live :deep(.md-table-preview :is(th,td)) { min-width: 80px; padding: 6px 12px; border: 1px solid var(--line); cursor: text; }
 .live :deep(.md-table-preview th) { background: var(--surface); }
@@ -746,6 +812,15 @@ onBeforeUnmount(() => {
 .live :deep(.md-bold) { font-weight: 700; }
 .live :deep(.md-italic) { font-style: italic; }
 .live :deep(.md-strike) { text-decoration: line-through; }
+.live :deep(.md-highlight) { background: #e4b73655; color: inherit; border-radius: 2px; }
+.live :deep(.md-sup), .live :deep(.md-sub) { font-size: .78em; line-height: 0; vertical-align: super; }
+.live :deep(.md-sub) { vertical-align: sub; }
+.live :deep(.md-note-marker) { vertical-align: super; font-size: .78em; line-height: 0; color: var(--accent); }
+.live :deep(.md-note-marker a) { color: inherit; cursor: pointer; text-decoration: underline; }
+.live :deep(.md-footnotes.prose) { margin: 0; border: none; padding: 0; white-space: normal; }
+.live :deep(.md-footnotes .footnote-item) { cursor: text; }
+.live :deep(.md-container.prose) { padding: 2px 0; margin: 0; border: 0; cursor: text; }
+.live :deep(.md-container.prose > *) { margin-block: 6px; }
 .live :deep(.md-link) { color: var(--accent); text-decoration: underline; }
 .live :deep(.image-frame) { display: inline-block; position: relative; max-width: 100%; vertical-align: middle; }
 .live :deep(.image-description) { position: absolute; top: 4px; right: 4px; opacity: 0; pointer-events: none; white-space: nowrap; background: var(--bg); color: var(--ink); font: 12px/1.6 var(--sans); padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }

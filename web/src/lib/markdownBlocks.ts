@@ -1,6 +1,25 @@
 import type { StateCommand } from '@codemirror/state'
 import { syntaxTree } from '@codemirror/language'
 
+export function wrapSelection(kind: 'footnote' | 'tip' | 'info' | 'warning' | 'danger' | 'details'): StateCommand {
+  return ({ state, dispatch }) => {
+    const { from, to, empty } = state.selection.main
+    if (state.readOnly || empty || state.selection.ranges.length !== 1) return false
+    const text = state.sliceDoc(from, to)
+    const footnote = kind === 'footnote'
+    const prefix = footnote ? '^[' : (from > state.doc.lineAt(from).from ? '\n\n' : '') +
+      '::: ' + (kind === 'details' ? 'details 展开查看' : kind) + '\n'
+    const suffix = footnote ? ']' : '\n:::' + (to < state.doc.lineAt(to).to ? '\n\n' : '')
+    const anchor = from + prefix.length
+    dispatch(state.update({
+      changes: { from, to, insert: prefix + text + suffix },
+      selection: footnote ? { anchor: anchor + text.length + suffix.length } : { anchor, head: anchor + text.length },
+      userEvent: 'input.format', scrollIntoView: true,
+    }))
+    return true
+  }
+}
+
 export const toggleCodeBlock: StateCommand = ({ state, dispatch }) => {
   if (state.readOnly || state.selection.ranges.length !== 1) return false
   const { doc } = state

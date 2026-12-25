@@ -1,44 +1,13 @@
-import MarkdownIt from 'markdown-it'
+import { createMarkdown } from './createMarkdown'
 import { applyImageWidth } from './imageWidth'
-import footnote from 'markdown-it-footnote'
-import mark from 'markdown-it-mark'
-import sub from 'markdown-it-sub'
-import sup from 'markdown-it-sup'
-import tasks from 'markdown-it-task-lists'
-import alerts from 'markdown-it-github-alerts'
 import container from 'markdown-it-container'
-import { withMath } from './mathRenderer'
 import hljs from 'highlight.js/lib/common'
 import DOMPurify from 'dompurify'
 import { articleUrl } from './catalog'
 import type { PublicPost } from '../types'
 
-const md = new MarkdownIt({ html: true })
-md
-  .use(footnote).use(mark).use(sub).use(sup).use(tasks).use(alerts)
-  .use(withMath)
-  .use(container, 'code-group')
-  .use(container, 'details', {
-    render(tokens: { nesting: number, info: string }[], i: number) {
-      const token = tokens[i]
-      return token.nesting > 0
-        ? '<details><summary>' + md.utils.escapeHtml(token.info.slice(7).trim() || '展开') + '</summary>'
-        : '</details>'
-    },
-  })
-// 先限制作者编写的 HTML，再对插件生成的完整片段做过滤。
-const rawHtml = (html: string) => DOMPurify.sanitize(html, {
-  ALLOWED_TAGS: ['br', 'em', 'strong', 'mark', 'kbd', 'sup', 'sub', 'u', 'del', 'img', 'p', 'div', 'span', 'a', 'details', 'summary'],
-  ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height'],
-  ALLOW_DATA_ATTR: false,
-})
-md.renderer.rules.html_block = md.renderer.rules.html_inline = (tokens, i) => {
-  const text = tokens[i].content
-  if (/^<\/?(?:details|summary|kbd|sup|sub|u|mark|em|strong)>$/i.test(text.trim())) return text
-  return rawHtml(text)
-}
+const md = createMarkdown().use(container, 'code-group')
 const escape = md.utils.escapeHtml
-for (const name of ['tip', 'warning', 'danger', 'info']) md.use(container, name)
 
 function highlighted(range: string, line: number) {
   return range.split(',').some(segment => {
